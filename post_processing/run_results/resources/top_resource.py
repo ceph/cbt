@@ -42,8 +42,7 @@ Aggregation steps (Irix mode):
 4. **Divide by** ``os.cpu_count()`` to normalise to the range 0-100 %
    (100 % = all cores on the host fully busy).
 
-Memory: ``%MEM`` is a system-relative percentage regardless of Irix/Solaris
-mode, so it is simply averaged across all threads, snapshots, and files.
+Memory: ``RES`` (resident set size)  is converted to KiB and averaged across all threads, snapshots, and files. It is independent of Irix/Solaris mode
 """
 
 import os
@@ -71,7 +70,7 @@ class TopResource(ResourceResult):
     CPU is normalised to 0-100 % of total system capacity.  See the module
     docstring for the full aggregation algorithm and the Irix mode assumption.
 
-    Memory is averaged across all threads, snapshots, and files.
+    Memory is converted to KiB and averaged across all threads, snapshots, and files.
 
     Args:
         file_path: Path to the benchmark output file (e.g., ``json_output.0``)
@@ -150,7 +149,7 @@ class TopResource(ResourceResult):
         Memory: averaged across all thread rows, all snapshots, all files.
 
         Returns:
-            Tuple of (normalised_cpu_percent, average_memory_percent)
+            Tuple of (normalised_cpu_percent, average_memory_KiB)
         """
         top_files = [f for f in self._resource_file_path.iterdir() if f.is_file()]
 
@@ -182,7 +181,7 @@ class TopResource(ResourceResult):
 
         top -b produces multiple snapshots concatenated in one file.  Each
         snapshot has a column-header line starting with "PID", followed by one
-        data row per thread.  We locate the %CPU and %MEM columns from the
+        data row per thread.  We locate the %CPU and RES columns from the
         header and extract values from every subsequent data row until the next
         snapshot boundary (a line beginning with 'top').
 
@@ -220,9 +219,9 @@ class TopResource(ResourceResult):
                 headers = stripped.split()
                 try:
                     cpu_col = headers.index("%CPU")
-                    mem_col = headers.index("%MEM")
+                    mem_col = headers.index("RES")
                 except ValueError:
-                    log.warning("Could not find %%CPU/%%MEM columns in header: %s", stripped)
+                    log.warning("Could not find %%CPU/RES columns in header: %s", stripped)
                     in_process_block = False
                     continue
                 in_process_block = True
@@ -244,8 +243,10 @@ class TopResource(ResourceResult):
                 continue
 
             try:
-                current_snapshot_cpu += float(parts[cpu_col])
-                all_mem.append(float(parts[mem_col]))
+                cpu = float(parts[cpu_col])
+                mem = float(self._res_to_kib(parts[mem_col]))
+                current_snapshot_cpu += cpu
+                all_mem.append(mem)
                 has_rows_in_snapshot = True
             except ValueError:
                 log.debug("Skipping unparseable line in %s: %s", file_path.name, stripped)
@@ -255,3 +256,21 @@ class TopResource(ResourceResult):
             snapshot_cpu_totals.append(current_snapshot_cpu)
 
         return snapshot_cpu_totals, all_mem
+
+    @staticmethod
+    def _res_to_kib(res_val: str) -> float:
+        """
+        Standardize every single RES value into KiB
+
+        Args:
+            res_val: The RES column text
+
+        Returns:
+            The value in KiB
+        """
+        if res_val[-1].isdigit():
+            return float(res_val)
+        value = float(res_val[:-1])
+        unit = res_val[-1]
+        multipliers = {"m": 1024, "g": 1024**2, "t": 1024**3, "p": 1024**4, "e": 1024**5}
+        return value * multipliers[unit]

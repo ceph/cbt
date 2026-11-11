@@ -17,11 +17,11 @@ from post_processing.run_results.resources.top_resource import TopResource
 # ---------------------------------------------------------------------------
 
 # A minimal two-snapshot top -b output for a single PID.
-# Snapshot 1: one thread at 25.0 % CPU, 0.6 % MEM  → snapshot total = 25.0
-# Snapshot 2: one thread at 35.0 % CPU, 0.8 % MEM  → snapshot total = 35.0
+# Snapshot 1: one thread at 25.0 % CPU, 234.0m RES → snapshot total = 25.0
+# Snapshot 2: one thread at 35.0 % CPU, 234.0m RES → snapshot total = 35.0
 # Per-file average = (25.0 + 35.0) / 2 = 30.0 core-units
 # With cpu_count=4: normalised = 30.0 / 4 = 7.50
-# Mem: avg(0.6, 0.8) = 0.70
+# Mem: 234.0m = 234.0 * 1024 = 239616.00 KiB
 SINGLE_PID_TWO_SNAPSHOTS = """\
 top - 14:32:01 up 2 days,  3:10,  0 users,  load average: 6.06, 7.09, 8.13
 Tasks:   1 total,   0 running,   1 sleeping,   0 stopped,   0 zombie
@@ -45,7 +45,7 @@ MiB Mem : 376023.2 total, 333174.8 free,  38078.1 used
 # Snapshot 2: thread A 30.0 + thread B 10.0 → snapshot total = 40.0
 # Per-file average = (30.0 + 40.0) / 2 = 35.0 core-units
 # With cpu_count=4: normalised = 35.0 / 4 = 8.75
-# Mem: avg(0.4, 0.2, 0.5, 0.2) = 0.325 → "0.33"
+# Mem: 100m = 100 * 1024 = 102400.00 KiB
 MULTI_THREAD_TWO_SNAPSHOTS = """\
 top - 14:32:01 up 1 day
 Tasks:   2 total
@@ -67,6 +67,8 @@ MiB Mem : 376023.2 total
 """
 
 _CPU_COUNT = 4
+_EXPECTED_SINGLE_PID_MEM_KIB = f"{234.0 * 1024:.2f}"
+_EXPECTED_MULTI_THREAD_MEM_KIB = f"{100.0 * 1024:.2f}"
 
 
 def _make_top_dir(base: Path, files: dict[str, str]) -> None:
@@ -152,7 +154,7 @@ MiB Mem : 376023.2 total
             with mock.patch("post_processing.run_results.resources.top_resource.os.cpu_count", return_value=_CPU_COUNT):
                 resource = TopResource(file_path)
                 assert resource.cpu == "10.00"
-                assert resource.memory == "1.20"
+                assert resource.memory == _EXPECTED_MULTI_THREAD_MEM_KIB
 
     def test_two_snapshots_single_thread(self) -> None:
         """CPU is summed per snapshot then averaged, then normalised.
@@ -170,7 +172,7 @@ MiB Mem : 376023.2 total
             with mock.patch("post_processing.run_results.resources.top_resource.os.cpu_count", return_value=_CPU_COUNT):
                 resource = TopResource(file_path)
                 assert resource.cpu == "7.50"
-                assert resource.memory == "0.70"
+                assert resource.memory == _EXPECTED_SINGLE_PID_MEM_KIB
 
     def test_multi_thread_two_snapshots(self) -> None:
         """Threads are summed per snapshot before averaging (not averaged individually).
@@ -188,7 +190,7 @@ MiB Mem : 376023.2 total
             with mock.patch("post_processing.run_results.resources.top_resource.os.cpu_count", return_value=_CPU_COUNT):
                 resource = TopResource(file_path)
                 assert resource.cpu == "8.75"
-                assert resource.memory == "0.33"
+                assert resource.memory == _EXPECTED_MULTI_THREAD_MEM_KIB
 
     def test_zero_cpu_values(self) -> None:
         """Handles zero CPU/memory without errors."""
@@ -198,7 +200,7 @@ top - 14:32:01 up 1 day
 MiB Mem : 100.0 total
 
   PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
-99999 root      20   0  100m   10m   1m  S   0.0   0.0   0:00.00 idle
+99999 root      20   0  100m   0   1m  S   0.0   0.0   0:00.00 idle
 """
         with tempfile.TemporaryDirectory() as tmpdir:
             base = Path(tmpdir)
@@ -313,8 +315,7 @@ top - 14:32:01 up 1 day
                 resource = TopResource(file_path)
                 # total = 10 + 20 + 30 = 60; normalised = 60 / 4 = 15.0
                 assert resource.cpu == "15.00"
-                # mem avg = (0.2 + 0.4 + 0.6) / 3 = 0.4 (unchanged by new algorithm)
-                assert resource.memory == "0.40"
+                assert resource.memory == _EXPECTED_MULTI_THREAD_MEM_KIB
 
 
 # ---------------------------------------------------------------------------
@@ -337,7 +338,7 @@ class TestTopResourceGet:
                 result = TopResource(file_path).get()
 
             # avg snapshots = 30.0; normalised = 30.0 / 4 = 7.50
-            assert result == {"source": "top", "cpu": "7.50", "memory": "0.70"}
+            assert result == {"source": "top", "cpu": "7.50", "memory": _EXPECTED_SINGLE_PID_MEM_KIB}
 
     def test_get_triggers_parsing_once(self) -> None:
         """Calling get() twice does not re-parse."""
@@ -474,7 +475,7 @@ class TestTopResourceAllFiles:
                 resource = TopResource(file_path)
                 # avg snapshots = 30.0; normalised = 30.0 / 4 = 7.50
                 assert resource.cpu == "7.50"
-                assert resource.memory == "0.70"
+                assert resource.memory == _EXPECTED_SINGLE_PID_MEM_KIB
 
     def test_mixed_naming_all_files_summed(self) -> None:
         """Files with different naming conventions are all included and summed.
@@ -498,3 +499,49 @@ class TestTopResourceAllFiles:
                 resource = TopResource(file_path)
                 # Two files, each contributing 30.0 core-units → total 60.0 → /4 = 15.00
                 assert resource.cpu == "15.00"
+
+
+# ---------------------------------------------------------------------------
+# Memory Calculations
+# ---------------------------------------------------------------------------
+
+
+class TestTopResourceMemoryCalculations:
+    """Memory resources collected from top are all standardized into the same digit"""
+
+    @pytest.mark.parametrize(
+        ("res_val", "expected_result"),
+        [
+            ("323", 323),
+            ("203m", 203 * 1024),
+            ("158.5m", 158.5 * 1024),
+            ("244g", 244 * 1024**2),
+            ("126.9g", 126.9 * 1024**2),
+            ("865t", 865 * 1024**3),
+            ("251.4t", 251.4 * 1024**3),
+            ("135p", 135 * 1024**4),
+            ("699.2p", 699.2 * 1024**4),
+            ("642e", 642 * 1024**5),
+            ("355.3e", 355.3 * 1024**5),
+        ],
+    )
+    def test_res_value_converted_to_kib(self, res_val: str, expected_result: float) -> None:
+        """Each memory value read from RES is converted into KiB"""
+        content = f"""\
+top - 14:32:01 up 1 day
+%Cpu(s):  5.0 us
+
+  PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+12345 ceph      20   0  1.0g  {res_val}  10m  S  0.0   0.0   0:10.00 crimson-osd
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            file_path = base / "json_output.0"
+            file_path.touch()
+            _make_top_dir(base, {"12345_osd_top.out": content})
+
+            with mock.patch("post_processing.run_results.resources.top_resource.os.cpu_count", return_value=_CPU_COUNT):
+                resource = TopResource(file_path)
+                assert float(resource.memory) == pytest.approx(
+                    expected_result
+                ), f"RES {res_val!r} should convert to {expected_result} KiB"
