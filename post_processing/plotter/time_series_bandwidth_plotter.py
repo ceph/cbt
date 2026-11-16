@@ -4,6 +4,7 @@ A file containing the TimeSeriesBandwidthPlotter class for plotting bandwidth ov
 
 from logging import Logger, getLogger
 
+from post_processing.common import BYTES_TO_MB_DIVISOR
 from post_processing.plotter.time_series_metric_plotter import TimeSeriesMetricPlotter
 
 log: Logger = getLogger("cbt.plotter")
@@ -11,7 +12,6 @@ log: Logger = getLogger("cbt.plotter")
 BANDWIDTH_PLOT_DEFAULT_COLOUR: str = "xkcd:purple"  # Purple from xkcd color survey
 BANDWIDTH_Y_LABEL: str = "Bandwidth (MB/s)"
 BANDWIDTH_PLOT_LABEL: str = "Bandwidth"
-BYTES_TO_MB_DIVISOR: int = 1024 * 1024
 
 
 class TimeSeriesBandwidthPlotter(TimeSeriesMetricPlotter):
