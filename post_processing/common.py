@@ -35,6 +35,9 @@ DATA_FILE_EXTENSION_WITH_DOT: str = f".{DATA_FILE_EXTENSION}"
 
 # Common conversion factors
 KB_CONVERSION_FACTOR: int = 1024
+BYTES_TO_MB_DIVISOR: int = KB_CONVERSION_FACTOR**2  # Using 1024 for MiB
+BYTES_TO_GB_DIVISOR: int = KB_CONVERSION_FACTOR**3  # Using 1024 for GiB
+NANOSECONDS_TO_MS_DIVISOR: int = 1_000_000
 
 # Regex patterns for stripping confidential data
 _IPV4_PATTERN: Pattern[str] = re.compile(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b")
