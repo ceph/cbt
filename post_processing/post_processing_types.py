@@ -65,6 +65,15 @@ class ReportOptions(NamedTuple):
     plot_resources: bool
 
 
+class TopSnapshot(NamedTuple):
+    """
+    The per-thread values parsed from a single top snapshot of a single PID.
+    """
+
+    cpu_samples: list[float]  # %CPU of every thread row in the snapshot
+    mem_samples: list[float]  # RES of every thread row in the snapshot
+
+
 # New types for time-series format
 class TimeSeriesDataPoint(TypedDict):
     """
