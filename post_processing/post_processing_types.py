@@ -68,6 +68,7 @@ class ReportOptions(NamedTuple):
     plot_resources: bool
 
 
+<<<<<<< HEAD
 class DirectoryGroup(NamedTuple):
     """
     The directories that together make up a single workload when it was run on several nodes.
@@ -80,6 +81,15 @@ class DirectoryGroup(NamedTuple):
     primary: Path
     result_peers: list[Path]
     monitoring_peers: list[Path]
+=======
+class TopSnapshot(NamedTuple):
+    """
+    The per-thread values parsed from a single top snapshot of a single PID.
+    """
+
+    cpu_samples: list[float]  # %CPU of every thread row in the snapshot
+    mem_samples: list[float]  # RES of every thread row in the snapshot
+>>>>>>> 12e1164e (top_resource: Extract snapshot parsing into TopSnapshot helper)
 
 
 # New types for time-series format
