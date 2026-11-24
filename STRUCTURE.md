@@ -108,6 +108,7 @@ cbt/
 │
 ├── tests/                          # pytest suite — mirrors src layout
 │   ├── test_bm_<name>.py           # benchmark unit tests (one per benchmark)
+│   ├── test_bm_elbencho_total_iodepth.py  # elbencho total_iodepth / num_buckets validation and run loop
 │   ├── test_bm_force_prefill.py    # force_prefill option across librbdfio / fio / hsbench
 │   ├── test_elbencho_command.py
 │   ├── test_workload.py
