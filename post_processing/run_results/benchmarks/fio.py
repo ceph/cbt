@@ -53,6 +53,10 @@ class FIO(BenchmarkResult):
         if "runtime" in fio_global_options:
             global_options_details["runtime_seconds"] = f"{fio_global_options['runtime']}"
 
+        # fio only reports log_avg_msec when it was set; _get_log_avg_msec() validates it and supplies the default
+        if "log_avg_msec" in fio_global_options:
+            global_options_details["log_avg_msec"] = f"{fio_global_options['log_avg_msec']}"
+
         # if rwmixread exists in the output then so does rwmixwrite
         if fio_global_options.get("rwmixread", None):
             # if "rwmixread" in fio_global_options.keys():
@@ -387,6 +391,10 @@ class FIO(BenchmarkResult):
         """
         Calculate latency percentiles from raw clat data.
 
+        When log_avg_msec was set, fio logs one averaged latency per interval rather than every I/O. Percentiles
+        of those averages are not latency percentiles (with a window of log_avg_msec each is just the mean), so
+        none are calculated and the percentile series are left empty.
+
         Args:
             parsed_data: Dictionary of parsed metric data
             aligner: TimestampAligner instance
@@ -397,6 +405,13 @@ class FIO(BenchmarkResult):
         p50_dataframe = None
         p95_dataframe = None
         p99_dataframe = None
+
+        if "log_avg_msec" in self._global_options:
+            log.info(
+                "Not calculating latency percentiles: log_avg_msec is set, so the clat log holds averages "
+                "and not individual I/O latencies"
+            )
+            return p50_dataframe, p95_dataframe, p99_dataframe
 
         if parsed_data["clat"] is not None and not parsed_data["clat"].empty:
             log.debug("Calculating latency percentiles from clat data")
