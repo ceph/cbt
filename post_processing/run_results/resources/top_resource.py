@@ -222,6 +222,7 @@ class TopResource(ResourceResult):
 
         current_cpu_samples: list[float] = []
         current_mem_samples: list[float] = []
+        current_timestamp: str = ""
         in_process_block: bool = False
         has_rows_in_snapshot: bool = False
         cpu_col: int = -1
@@ -232,12 +233,22 @@ class TopResource(ResourceResult):
 
         for line in lines:
             stripped = line.strip()
+            if stripped.startswith("top -"):
+                if has_rows_in_snapshot:
+                    snapshots.append(TopSnapshot(current_cpu_samples, current_mem_samples, current_timestamp))
+                    current_cpu_samples = []
+                    current_mem_samples = []
+                    has_rows_in_snapshot = False
+                parts = stripped.split()
+                current_timestamp = parts[2] if len(parts) > 2 else ""
+                in_process_block = False
+                continue
 
             # Column-header line anchors the column positions for this snapshot.
             # Commit any in-progress snapshot total first.
             if stripped.startswith("PID"):
                 if has_rows_in_snapshot:
-                    snapshots.append(TopSnapshot(current_cpu_samples, current_mem_samples))
+                    snapshots.append(TopSnapshot(current_cpu_samples, current_mem_samples, current_timestamp))
                     current_cpu_samples = []
                     current_mem_samples = []
                     has_rows_in_snapshot = False
@@ -278,7 +289,7 @@ class TopResource(ResourceResult):
 
         # Commit the final snapshot if the file didn't end with a boundary line
         if has_rows_in_snapshot:
-            snapshots.append(TopSnapshot(current_cpu_samples, current_mem_samples))
+            snapshots.append(TopSnapshot(current_cpu_samples, current_mem_samples, current_timestamp))
 
         return snapshots
 

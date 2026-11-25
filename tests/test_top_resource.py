@@ -507,7 +507,7 @@ class TestTopResourceAllFiles:
 
 
 class TestTopResourceMemoryCalculations:
-    """Memory resources collected from top are all standardized into the same digit"""
+    """Memory resources collected from top are all standardized into KiB"""
 
     @pytest.mark.parametrize(
         ("res_val", "expected_result"),
@@ -545,3 +545,45 @@ top - 14:32:01 up 1 day
                 assert float(resource.memory) == pytest.approx(
                     expected_result
                 ), f"RES {res_val!r} should convert to {expected_result} KiB"
+
+
+# ---------------------------------------------------------------------------
+# Snapshot timestamps
+# ---------------------------------------------------------------------------
+
+
+class TestTopResourceSnapshotTimestamps:
+    """Each snapshot carries the HH:MM:SS system time from its 'top -' header line."""
+
+    def test_each_snapshot_has_its_own_timestamp(self) -> None:
+        """Snapshot N gets the time from its own header, not from the following snapshot."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            file_path = base / "json_output.0"
+            file_path.touch()
+            _make_top_dir(base, {"12345_osd_top.out": SINGLE_PID_TWO_SNAPSHOTS})
+
+            resource = TopResource(file_path)
+            snapshots = resource._parse_top_file_snapshots(base / "top" / "12345_osd_top.out")  # pylint: disable=protected-access
+
+            assert [snapshot.timestamp for snapshot in snapshots] == [
+                "14:32:01",
+                "14:32:02",
+            ], "Each snapshot should carry the time from the 'top -' line that precedes it"
+
+    def test_timestamps_with_multiple_threads(self) -> None:
+        """Thread rows do not affect the timestamp and stay grouped with their own snapshot."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            file_path = base / "json_output.0"
+            file_path.touch()
+            _make_top_dir(base, {"1001_osd_top.out": MULTI_THREAD_TWO_SNAPSHOTS})
+
+            resource = TopResource(file_path)
+            snapshots = resource._parse_top_file_snapshots(base / "top" / "1001_osd_top.out")  # pylint: disable=protected-access
+
+            assert [snapshot.timestamp for snapshot in snapshots] == ["14:32:01", "14:32:02"]
+            assert [snapshot.cpu_samples for snapshot in snapshots] == [
+                [20.0, 10.0],
+                [30.0, 10.0],
+            ], "Thread rows should stay with the snapshot they belong to"
