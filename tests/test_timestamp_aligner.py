@@ -126,6 +126,56 @@ class TestAlignAndAggregate:
         assert len(result) == 3
         assert result["timestamp_sec"].tolist() == [0.0, 0.1, 0.2]
 
+    def test_samples_on_window_boundaries_are_not_merged(self):
+        """Samples exactly one window apart must land in separate windows (no float floor-division error)."""
+        aligner = TimestampAligner(window_size_ms=100)
+        timestamps = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.9]
+        df = pd.DataFrame({"timestamp_sec": timestamps, "iops": [10] * len(timestamps)})
+        result = aligner.align_and_aggregate([df], "iops", "sum")
+
+        assert result["timestamp_sec"].tolist() == timestamps
+        assert result["num_samples"].tolist() == [1] * len(timestamps)
+        assert result["iops"].tolist() == [10] * len(timestamps)
+
+    def test_samples_written_early_by_fio_are_not_merged(self):
+        """fio may write a sample 1ms early (299 instead of 300). It must still land in its own window."""
+        aligner = TimestampAligner(window_size_ms=100)
+        df = pd.DataFrame({"timestamp_sec": [0.1, 0.2, 0.299, 0.4], "iops": [1500] * 4})
+        result = aligner.align_and_aggregate([df], "iops", "sum")
+
+        assert result["timestamp_sec"].tolist() == [0.1, 0.2, 0.3, 0.4]
+        assert result["iops"].tolist() == [1500] * 4
+        assert result["num_samples"].tolist() == [1] * 4
+
+    def test_samples_written_two_ms_early_are_not_merged(self):
+        """fio on Windows may write a sample 2ms early (298 instead of 300)."""
+        aligner = TimestampAligner(window_size_ms=100)
+        df = pd.DataFrame({"timestamp_sec": [0.1, 0.2, 0.298, 0.4], "iops": [1500] * 4})
+        result = aligner.align_and_aggregate([df], "iops", "sum")
+
+        assert result["timestamp_sec"].tolist() == [0.1, 0.2, 0.3, 0.4]
+        assert result["iops"].tolist() == [1500] * 4
+
+    def test_early_and_on_time_samples_from_different_volumes_are_combined(self):
+        """One volume logging at 299 and another at 300 are the same interval and must be summed."""
+        aligner = TimestampAligner(window_size_ms=100)
+        df1 = pd.DataFrame({"timestamp_sec": [0.1, 0.2, 0.299], "iops": [100, 100, 100]})
+        df2 = pd.DataFrame({"timestamp_sec": [0.1, 0.2, 0.3], "iops": [50, 50, 50]})
+        result = aligner.align_and_aggregate([df1, df2], "iops", "sum")
+
+        assert result["timestamp_sec"].tolist() == [0.1, 0.2, 0.3]
+        assert result["iops"].tolist() == [150, 150, 150]
+        assert result["num_samples"].tolist() == [2, 2, 2]
+
+    def test_early_sample_with_1000ms_window(self):
+        """The slack applies to any log_avg_msec, e.g. 1999 ms belongs to the 2000 ms window."""
+        aligner = TimestampAligner(window_size_ms=1000)
+        df = pd.DataFrame({"timestamp_sec": [1.0, 1.999, 3.0], "iops": [10, 20, 30]})
+        result = aligner.align_and_aggregate([df], "iops", "sum")
+
+        assert result["timestamp_sec"].tolist() == [1.0, 2.0, 3.0]
+        assert result["iops"].tolist() == [10, 20, 30]
+
     def test_large_window_size(self):
         """Test with large window size (5 seconds)."""
         aligner = TimestampAligner(window_size_ms=5000)
@@ -196,6 +246,26 @@ class TestCalculatePercentiles:
 
         assert len(result) == 2
         assert result["timestamp_sec"].tolist() == [0.0, 1.0]
+
+    def test_samples_on_window_boundaries_are_not_merged(self):
+        """Samples exactly one window apart must land in separate percentile windows."""
+        aligner = TimestampAligner(window_size_ms=100)
+        timestamps = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.9]
+        latencies = [float(i) for i in range(len(timestamps))]
+        df = pd.DataFrame({"timestamp_sec": timestamps, "latency_ms": latencies})
+        result = aligner.calculate_percentiles([df], percentiles=[50])
+
+        assert result["timestamp_sec"].tolist() == timestamps
+        assert result["p50_latency_ms"].tolist() == latencies
+
+    def test_samples_written_early_by_fio_are_not_merged_in_percentiles(self):
+        """A sample written 1ms early (299) must still get its own percentile window."""
+        aligner = TimestampAligner(window_size_ms=100)
+        df = pd.DataFrame({"timestamp_sec": [0.1, 0.2, 0.299, 0.4], "latency_ms": [1.0, 2.0, 3.0, 4.0]})
+        result = aligner.calculate_percentiles([df], percentiles=[50])
+
+        assert result["timestamp_sec"].tolist() == [0.1, 0.2, 0.3, 0.4]
+        assert result["p50_latency_ms"].tolist() == [1.0, 2.0, 3.0, 4.0]
 
     def test_multiple_dataframes(self):
         """Test percentiles with multiple dataframes."""
