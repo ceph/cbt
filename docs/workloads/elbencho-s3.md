@@ -123,6 +123,7 @@ To benchmark aggregate throughput across multiple S3 buckets while bounding over
 - Each parallel per-bucket process targets its own suffixed bucket (`<s3_bucket>-<index>`), e.g. `cbt-benchmark-0`, `cbt-benchmark-1`. A run that ends up with a single bucket uses `<s3_bucket>` unsuffixed.
 - Targets are namespaced per client using the client's FQDN (`s3://<bucket>/$(hostname -f)`), ensuring concurrent clients do not overwrite each other's keys.
 - Results for multi-bucket runs are written to distinct per-target result files (`result-0.csv`, `result-1.csv`, etc.) within the run directory to prevent file overwrites. A single-bucket run writes `result.csv`.
+- A key written with no value (`total_iodepth:`) counts as not set at all — see [Options written with no value](../Workloads.md#options-written-with-no-value).
 
 Example multi-bucket workload:
 

@@ -385,6 +385,121 @@ class TestWorkloads(unittest.TestCase):
             self.assertIsInstance(element, str, f"Expected str, got {type(element)} for value {element!r}")
 
 
+class TestNullOptionsAreDropped(unittest.TestCase):
+    """A yaml key written with no value (``total_iodepth:``) parses as None.
+
+    These go through Workloads rather than constructing a Workload directly,
+    because the stringifying is what a None has to survive and it only happens
+    here.
+    """
+
+    @staticmethod
+    def _elbencho_commands(config: dict[str, Any]) -> list[tuple[str, list[str]]]:
+        workloads = Workloads(config, "/tmp/run/")
+        workloads.set_benchmark_type("elbencho")
+        workloads.set_executable("/usr/local/bin/elbencho")
+        return list(workloads.command_groups())
+
+    def test_null_workload_option_is_absent_not_the_string_none(self) -> None:
+        workload = Workloads(
+            {"workloads": {"test": {"mode": "randwrite", "total_iodepth": None}}},
+            "/tmp/run/",
+        )._workloads[0]
+
+        self.assertNotIn(
+            "total_iodepth",
+            workload._all_options,
+            "a valueless yaml key must be dropped, not stringified to 'None'",
+        )
+
+    def test_null_global_option_is_absent_not_the_string_none(self) -> None:
+        workloads = Workloads(
+            {"total_iodepth": None, "workloads": {"test": {"mode": "randwrite"}}},
+            "/tmp/run/",
+        )
+
+        self.assertNotIn("total_iodepth", workloads._global_options)
+
+    def test_null_total_iodepth_falls_back_to_plain_iodepth(self) -> None:
+        # The whole point of dropping the key: a null total_iodepth must leave
+        # the plain iodepth path intact rather than reaching int("None").
+        groups = self._elbencho_commands(
+            {
+                "workloads": {
+                    "test": {
+                        "mode": "write",
+                        "s3_bucket": "bkt",
+                        "threads": 4,
+                        "iodepth": 8,
+                        "total_iodepth": None,
+                    }
+                }
+            }
+        )
+
+        self.assertEqual(1, len(groups), "expected a single run cell")
+        output_directory, commands = groups[0]
+        self.assertNotIn("total_iodepth", output_directory, "a null total_iodepth must not add a path segment")
+        self.assertIn("iodepth-008", output_directory)
+        self.assertEqual(1, len(commands), "a null total_iodepth must not fan out into buckets")
+        self.assertIn("--iodepth 8", commands[0])
+
+    def test_null_time_alongside_duration_is_not_mutually_exclusive(self) -> None:
+        # Same root cause: a stringified None reads as a value that is set, so
+        # a null time next to a duration used to trip the exclusivity check.
+        workloads = Workloads(
+            {"time": None, "workloads": {"test": {"mode": "write", "duration": 30}}},
+            "/tmp/run/",
+        )
+
+        self.assertEqual(30, workloads.estimate_duration())
+
+
+class TestNullOptionsAreDroppedForFio(unittest.TestCase):
+    """The null-drop is shared with the fio path, so pin the fio CLI it produces.
+
+    Dropping the key is what lets each option fall back to its own default; a
+    stringified ``"None"`` reached the command line verbatim instead.
+    """
+
+    @staticmethod
+    def _rbdfio_command(workload_options: dict[str, Any]) -> str:
+        workloads = Workloads({"workloads": {"t": workload_options}}, "/tmp/run/")
+        workloads.set_benchmark_type("rbdfio")
+        workloads.set_executable("/usr/bin/fio")
+        groups = list(workloads.command_groups())
+        return groups[0][1][0]
+
+    def test_null_valued_keys_fall_back_to_their_defaults(self) -> None:
+        command = self._rbdfio_command(
+            {
+                "mode": "randwrite",
+                "op_size": 4096,
+                "output-format": None,
+                "random_distribution": None,
+                "log_avg_msec": None,
+                "time": None,
+                "ramp": None,
+                "rate_iops": None,
+                "procs_per_volume": None,
+            }
+        )
+
+        self.assertIn("--output-format=json,normal", command, "a null key must not displace the fio default")
+        for dropped in ("--random_distribution", "--log_avg_msec", "--runtime", "--ramp_time", "--rate_iops"):
+            self.assertNotIn(dropped, command, f"{dropped} must be omitted, not passed as 'None'")
+        self.assertIn("--numjobs=1", command, "a null procs_per_volume must fall back to one process")
+
+    def test_norandommap_true_emits_the_flag(self) -> None:
+        self.assertIn("--norandommap", self._rbdfio_command({"mode": "randwrite", "norandommap": True}))
+
+    def test_norandommap_false_omits_the_flag(self) -> None:
+        self.assertNotIn("--norandommap", self._rbdfio_command({"mode": "randwrite", "norandommap": False}))
+
+    def test_null_norandommap_omits_the_flag(self) -> None:
+        self.assertNotIn("--norandommap", self._rbdfio_command({"mode": "randwrite", "norandommap": None}))
+
+
 if __name__ == "__main__":
     unittest.main()
 
