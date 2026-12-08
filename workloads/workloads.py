@@ -196,6 +196,18 @@ class Workloads:
             workload.set_benchmark_type(self._benchmark_type)
             yield from workload.get_output_directories()
 
+    def merged_options(self) -> Generator[tuple[str, WorkloadType], None, None]:
+        """
+        Yield (name, options) for every workload, with the global options
+        already merged in and every value stringified.
+
+        A benchmark that wants to validate its configuration before the run
+        starts should validate these, because they are what the commands are
+        built from.
+        """
+        for workload in self._workloads:
+            yield (workload.get_name(), workload.get_all_options())
+
     def get_names(self) -> str:
         """
         Get the names for all the workloads

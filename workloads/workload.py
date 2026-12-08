@@ -130,6 +130,17 @@ class Workload:
         """
         return self._name
 
+    def get_all_options(self) -> WorkloadType:
+        """
+        Return a copy of the workload's options with any global options merged
+        in, which is the dictionary every command for this workload is built
+        from.
+
+        Lets a benchmark validate exactly what the pipeline will run rather
+        than re-deriving the merge from the configuration yaml.
+        """
+        return self._all_options.copy()
+
     def has_script(self) -> bool:
         """
         The test plan .yaml can specify a pre_workload_script that is to be run
