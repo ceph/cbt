@@ -10,6 +10,7 @@ options that are specific to a particular I/O engine e.g. rbd a subclass
 should be created that parses these options
 """
 
+import shlex
 from abc import ABC, abstractmethod
 from logging import Logger, getLogger
 from typing import ClassVar, Optional
@@ -76,6 +77,10 @@ class FioCommand(Command, ABC):
 
         if options.get("rate_iops", None) is not None:
             fio_cli_options["rate_iops"] = options.get("rate_iops", None)
+
+        if options.get("buffer_pattern"):
+            # fio only reads the value as a file name if the single quotes reach it
+            fio_cli_options["buffer_pattern"] = shlex.quote(f"'{options['buffer_pattern']}'")
 
         if options.get("time_based", "false") == "true":
             fio_cli_options["time_based"] = ""

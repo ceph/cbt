@@ -5,6 +5,7 @@ lirbdfio.py -- module to support the FIO benchmark exercising RBD.
 import logging
 import os
 import re
+import shlex
 import time
 from pathlib import Path
 from typing import Union
@@ -55,6 +56,9 @@ class LibrbdFio(Benchmark):
         self.procs_per_volume = config.get("procs_per_volume", 1)
         self.random_distribution = config.get("random_distribution", None)
         self.rate_iops = config.get("rate_iops", None)
+        # Optional fio buffer_pattern file. Used only for the main test runs,
+        # never for prefill. Only passed to fio when set in the yaml.
+        self.buffer_pattern = config.get("buffer_pattern", None)
         self.fio_out_format = config.get("fio_out_format", "json,normal")
         self.data_pool = None
 
@@ -267,6 +271,9 @@ class LibrbdFio(Benchmark):
             fio_cmd += " --log_avg_msec=%s" % self.log_avg_msec
         if self.rate_iops is not None:
             fio_cmd += " --rate_iops=%s" % self.rate_iops
+        if self.buffer_pattern:
+            # fio only reads the value as a file name if the single quotes reach it
+            fio_cmd += " --buffer_pattern=" + shlex.quote(f"'{self.buffer_pattern}'")
 
         # End the fio_cmd
         fio_cmd += " %s > %s" % (self.names, out_file)

@@ -146,6 +146,7 @@ cbt/
 │   ├── dev/coding-guidelines.md    # ← read before writing any code (see AGENTS.md)
 │   ├── workloads/elbencho-s3.md    # Elbencho S3 feature doc
 │   ├── ForcePrefill.md             # force_prefill option (override use_existing_volumes / prefill: False)
+│   ├── BufferPattern.md            # buffer_pattern option (librbdfio: data fio writes, per workload)
 │   ├── plans/                      # working plans for planned/in-progress work (index: plans/README.md)
 │   │   ├── README.md               # plan index, status and dependencies
 │   │   ├── BenchmarkModernisationPlan.md  # coordinating plan: FIO + client_endpoints + RemoteExecutor (pdsh and OpenSSH backends)
