@@ -44,7 +44,7 @@ Currently, `post_processing` was built under the assumption of single-node test 
    **Important consequences of this layout:**
    - Files *inside* a workloads-mode directory are **not** host-suffixed (`json_output.0`, `output.0_iops.1.log`). The existing `isdigit()` / `\.\d+$` filters therefore already accept them. The filename-regex work in Steps 1–2 and the log-matching work in Step 5 are **not** required for workloads mode.
    - Each host's logs live in their own directory, so the cross-host double-counting risk (Step 5) does not occur in workloads mode.
-   - Each `collectl/` directory contains exactly one host's files (collectl writes locally with `-f {collectl_dir}`, then `rpdcp` copies per host). Two `.cpu` files in one directory are the **same host crossing midnight**, not two hosts. Several hosts in one directory only happens if `tmp_dir` is a shared filesystem **[VERIFY]**.
+   - Each `collectl/` directory contains exactly one host's files (collectl writes locally with `-f {collectl_dir}`, then `rpdcp` copies per host). Two `.cpu` files in one directory are the **same host on different dates**, not two hosts. Collectl does not start a new file at midnight by itself. It writes one file named with the start date, and only opens a new dated file when logs are rolled (`-r`) or after a disk, Lustre or interconnect configuration change. Several hosts in one directory only happens if `tmp_dir` is a shared filesystem. **Resolved:** a shared `tmp_dir` is not a supported configuration. fio writes `{output_directory}/output.{N}` with no hostname (`command/fio_command.py`), so clients would already overwrite each other's results. Elbencho's `AsyncSSHExecutor.sync_files` copies into `local_dir/<host>/`, which also keeps hosts separate. `CollectlResource` therefore does not group by host.
    - **Single-node runs very probably carry a host suffix as well.** The local-node branch of `rpdcp` in `common.py` copies to `$(basename ${i}).<local_node>`, and the remote branch uses the real `rpdcp`, which also appends the host. "Single-node" therefore usually means a *one-host group with a suffix*, not a directory without one. Characterisation/golden tests must use suffixed names. **[VERIFY]** against a real single-node archive.
 
    **Note:** each host's monitoring data lives in a *different top-level directory*. `get_all_resources(file_path)` and `ResourceResult.__init__` only receive a single file path and currently cannot see peer directories.
@@ -208,7 +208,7 @@ Split the work into separately reviewable changes so the highest-risk rewrite (`
 |---|---|---|---|
 | **PR 1** | Step 0 (characterisation tests), numeric guards (Step 1.4), factory benchmark-type determinism fix (Step 3.2), `IodepthDataType` typing alignment. These are valuable on their own and do not change behaviour except the documented fixes. | – | **[x] Completed & Validated; merged into `main`** (#397, commit `a995af1`) |
 | **PR 2a** | Grouping primitives, **unreachable code**: `split_group_and_host()`, `DirectoryGroup` type, `BaseFormatter._group_io_pattern_directories()`, sorted `_get_io_pattern_directories()`. Nothing calls the new grouping yet. | PR 1, D3 | **[x] Completed & Validated; merged into `main`** (#405, commit `a3fa8aa`) |
-| **PR 2b** | Single-node bug fixes: `_process_test_run_files` iteration-mutation fix; multi-date collectl `.cpu` files combined sample-weighted (replaces `test_multiple_cpu_files_uses_first`). Deliberate single-node behaviour changes, isolated for review. | PR 1 (independent of 2a) | [ ] Pending |
+| **PR 2b** | Single-node bug fixes: `_process_test_run_files` iteration-mutation fix; multi-date collectl `.cpu` files combined sample-weighted (replaces `test_multiple_cpu_files_uses_first`). Deliberate single-node behaviour changes, isolated for review. The iteration-mutation fix landed earlier in `23c7965` (already in `main`); the multi-date collectl change is the commit on this branch. Follow-ups found in review are in Section 9. | PR 1 (independent of 2a) | [ ] In review (branch `ch_wip_post_processing_2b`) |
 | **PR 2b-2** *(conditional on D13)* | Parse-failure representation for collectl/top (D13 = (b) or (c)): failed source omitted instead of written as `"0.00"`; top fails the whole source on any corrupt PID file; remove the both-zeros "missing source" heuristic; D13 test list (Decision 6). **Skipped if D13 = (a)**, in which case the D13 tests pin the current behaviour instead. | PR 1, D13 | [ ] Pending decision |
 | **PR 2c** | Host-keyed resource aggregation, **single host only**: replace `_resource_volume_counts` / `_resource_source_counts` with `_resource_by_host`; per-(host, iodepth-dir) cache; `get_all_resources_for_hosts()` called with one host. Step 0 characterisation tests must stay green unchanged. | PR 1, D1, D4, **D13 (and PR 2b-2 if D13 ≠ (a))** | [ ] Pending |
 | **PR 2d** | Multi-directory `RunResult` plumbing: `peer_directories` (last parameter) on factory and `RunResult`; `_directories`; `_to_primary()`; per-file error isolation with missing-host warning and contributor tracking; `RBDFIO._find_files_for_testrun` over `_directories`. No behaviour change for existing callers (peer list empty by default). | PR 2c, D5, D8 | [ ] Pending |
@@ -326,7 +326,7 @@ Split the work into separately reviewable changes so the highest-risk rewrite (`
 2. **`resource_result_factory.py`:** **do not change `get_all_resources(file_path)`**. It is called with one argument in about 20 existing tests and by `RunResult._convert_file`. Add a **new** helper (e.g. `get_all_resources_for_hosts(...)`) that returns resources keyed by host, built on the existing function. The single-node call stays valid and unchanged.
 3. **`collectl_resource.py` / `top_resource.py`:**
    - Produce one value **per host**, then the run-level value is the mean of the non-zero host values (Decision 3).
-   - **`CollectlResource`:** the current `cpu_files[0]` selection is the real defect. Within one `collectl/` directory the `.cpu` files are normally one host on different dates (a run crossing midnight, stem `<host>-<YYYYMMDD>`). Combine them **sample-weighted** as a single host. If several hosts are ever found in one directory (shared `tmp_dir`, **[VERIFY]**), group by the stem's host portion. *This changes single-node output where a run crossed midnight; see Step 0.*
+   - **`CollectlResource`:** the current `cpu_files[0]` selection is the real defect. Within one `collectl/` directory the `.cpu` files are normally one host on different dates (collectl run with `-r` to roll its logs, stem `<host>-<YYYYMMDD>`). Combine them **sample-weighted** as a single host. Several hosts in one directory would need a shared `tmp_dir`, which is not supported (see Background), so no host grouping is done. *This changes single-node output where collectl left more than one dated file; see Step 0.*
    - **`TopResource`** already reads every file in `top/` and sums per-PID averages (one OSD process per file), so it needs no change for multiple files, only for multiple hosts (handled by the per-host design above).
    - Preserve the existing behaviour that a missing directory yields `0.00`, which the aggregator excludes. **Subject to D13 (Decision 6):** the description of current behaviour here is also marked [VERIFY] there.
 4. **`run_result.py`:**
@@ -428,7 +428,7 @@ The helper must include `numjobs-NNN/total_iodepth-NNN/iodepth-NNN/` and per-hos
 | **`tests/test_rbdfio.py`** | • `test_find_files_for_testrun_multinode` (across `_directories`, sorted).<br>• `test_process_results_multinode_aggregates_correctly`: IOPS/bandwidth summed, latency weighted.<br>• A node with `total_ios == 0` does not raise and does not skew latency.<br>• Existing `_files` assertion at line ~73 updated. |
 | **`tests/test_run_result_factory.py`** | • `peer_directories` forwarded; existing positional calls unchanged.<br>• Benchmark type resolved from the result-bearing primary.<br>• **Type inference is deterministic when a `visualisation/` directory exists** (regression for the `iterdir()` ordering defect). |
 | **`tests/test_resource_result_factory.py`** | • New per-host helper resolves peer directories via the same relative path.<br>• `get_all_resources(file_path)` single-argument behaviour unchanged. |
-| **`tests/test_collectl_resource.py`** | • Replace `test_multiple_cpu_files_uses_first` with: two dated `.cpu` files for the **same** host are combined sample-weighted as one host.<br>• (If a shared directory is confirmed) two different hosts in one directory are grouped by host. |
+| **`tests/test_collectl_resource.py`** | • Replace `test_multiple_cpu_files_uses_first` with: two dated `.cpu` files for the **same** host are combined sample-weighted as one host. |
 | **`tests/test_top_resource.py`** *(exists; extend)* | • Per-host top data averaged across hosts; missing host excluded. |
 | **`tests/test_directory_comparison_plotter.py`** | • Updated expectations for the "not summed" warning per D9; label behaviour for `<workload>.<primaryHost>`. |
 | ~~`tests/test_fio_log_parser.py`~~ | **[OUT OF SCOPE – D2 = B]** `fio_log_parser.py` and `benchmarks/fio.py` are not changed; existing tests must simply keep passing. |
@@ -443,7 +443,7 @@ The helper must include `numjobs-NNN/total_iodepth-NNN/iodepth-NNN/` and per-hos
 - Nodes with missing monitoring logs or missing result files, and partial-contribution warnings.
 - A node that is both a client and an OSD (appears with results **and** monitoring).
 - Nodes with zero IOs or a single IO.
-- Runs crossing midnight (two dated collectl files for the same host).
+- Collectl run with `-r` (two dated collectl files for the same host).
 - Unequal run lengths and launch skew between hosts.
 - Re-processing an archive that already has a `visualisation/` directory (benchmark-type inference).
 - Single-node regression baseline: existing single-node tests must continue to pass, with the documented exceptions (iteration-mutation fix, multi-date collectl).
@@ -533,10 +533,49 @@ Summary of what changed versus the first revision of this plan, for reviewers:
 13. **Time-series alignment:** launch skew can straddle a window boundary; unequal runtimes create tail windows with fewer contributors.
 14. **Primary instability:** the primary can change if a host is added/removed between reprocessing runs, leaving stale output behind.
 15. **`os.cpu_count()` of the controller** is used to normalise every host's CPU, and in-process `Report` runs on the controller after sync.
-16. **Real-archive verification:** the `rpdcp` suffix behaviour (remote branch, `user@host`), the single-node suffix assumption, and the shared-`tmp_dir` collectl case are all **[VERIFY]** items that need a real archive before the design is final.
+16. **Real-archive verification:** the `rpdcp` suffix behaviour (remote branch, `user@host`) and the single-node suffix assumption are **[VERIFY]** items that need a real archive before the design is final. (The shared-`tmp_dir` collectl case is resolved: not a supported configuration, see Section 1.)
 17. **A resource parse failure is recorded as a measurement (see D13).** Today a corrupt collectl/top file becomes `"0.00"` and is written to the output like real data; a genuinely idle collectl host is indistinguishable from a failed one; and a corrupt top PID file silently produces a partial (understated) total. **This risk is not only recorded, it is gated:**
     - D13 must be decided and written into this plan **before PR 2c starts**, because PR 2c replaces the code that encodes the current behaviour (`_find_missing_shared_sources`, `_resource_source_counts`).
     - If D13 ≠ (a), the representation change ships as its own PR (PR 2b-2) **before** PR 2c, so PR 2c can still keep the Step 0 tests green.
     - The corrupt-data tests listed in D13 are acceptance criteria for whichever PR implements the decision. If D13 = (a), those tests instead pin the current behaviour and the known limitation so it is a deliberate, visible choice.
     - The reviewer of that PR checks the D13 test list is present. Nothing enforces this automatically: it holds only if the plan is followed.
+
+## 9. Follow-up: collectl output format (deferred)
+
+Findings from the review of the PR 2b collectl change. They are kept out of PR 2b so that the bug fix stays small. Each item below is a separate commit when picked up.
+
+### What post-processing needs from collectl
+
+`CollectlResource` reads `<host>-<date>.cpu` files in `collectl/` next to the benchmark output. The header must start with `#Date;Time;` and contain `[CPU:n]Totl%` or `[CPU:n]User%` / `Sys%` columns. Producing that file needs these collectl `args`:
+
+| Argument | Why |
+|---|---|
+| `-P` | Plot format (semicolon-separated text). Without it collectl writes only raw files. |
+| `C` in `-s` | Per-CPU detail, which is what goes into the `.cpu` file. |
+| `-oz` | Turns off compression. Without it the file is `<host>-<date>.cpu.gz`, which `glob("*.cpu")` does not match. |
+| `-f {collectl_dir}` | Writes to the directory post-processing reads. |
+
+### Current state
+
+- `args` comes from `monitoring_profiles.collectl.args` in the YAML (`settings.py`), else `CollectlMonitoring.DEFAULT_ARGS` (`monitoring/collectl_monitoring.py`).
+- `DEFAULT_ARGS` (`-s+mYZ -i 1:10 -F0 -f {collectl_dir} …`) has no `-P` and no `C`, so it writes raw `.raw.gz` files only. **With the default args, post-processing never reports collectl CPU.** `CollectlResource` raises `FileNotFoundError` and the factory logs a warning and omits the source (`resource_result_factory.py`). The result is correct but logs one warning per result file.
+- `example/rbd_fio_test.yml` uses `-sZC … -P` without `-oz`, so it writes `.cpu.gz` and is skipped the same way.
+- Nothing in CBT reads collectl raw files.
+
+### When a host has more than one `.cpu` file
+
+Checked against the collectl source (4.3.x). Collectl opens one log at start-up, named with the start date for plot files (`-$dateonly`). It only opens a new file from the main loop when `$rollSecs` is set, which needs `-r` / `--rolllogs`, or after a disk (plot mode), Lustre or interconnect configuration change. **It does not start a new file at midnight on its own.** So several dated `.cpu` files for one host are uncommon, and come from `-r` or a configuration change. When `-r` rolls, the new file gets its header straight away, so a header-only file is the realistic partial case (it adds no samples; covered by a test). A zero-byte file needs collectl to be stopped at the moment of the roll.
+
+### Proposed follow-up changes
+
+1. **`post_processing: Read gzipped collectl cpu files`.** Accept `*.cpu` and `*.cpu.gz` in `CollectlResource`, opening `.gz` files with `gzip.open`. Tests: a `.cpu.gz` file alone, and a mix of `.cpu` and `.cpu.gz` for one host. This removes the need for `-oz`, keeps every collectl file compressed, and makes existing configs that already use `-P` (including `rbd_fio_test.yml`) work unchanged. A `.gz` file cut short (collectl killed) raises on read, which falls under the current parse-failure rule.
+2. **`monitoring: Default collectl args produce plot-format CPU files`.** Change `DEFAULT_ARGS` to `-s+CmYZ -i 1:10 -F0 -P --rawtoo -f {collectl_dir} …` (no `-oz`, relying on item 1).
+   - `--rawtoo` keeps the raw file as well, so existing users can still replay data with `collectl -p`. It is confirmed present in collectl 4.3.20.1. Raw files are compressed, so the extra disk cost is small.
+   - Uncompressed plot files (`-oz`) would be the real size cost, especially for `Z` (per-process). Item 1 avoids that.
+   - Add a test asserting the default contains `-P` and a `C` subsystem. Update the commented default in `example/example-monitoring.yaml`.
+   - This changes the collectl output files for every user, so call it out in the commit and PR.
+3. **`docs: Describe resource data used by post-processing`.** Add a "Resource usage data" section to `post_processing/README.md`: the sources read (fio, collectl, top), where each is looked for, the collectl `args` requirements for custom configs (`-P` and `C` in `-s`, plus `-oz` until item 1 lands), and that a host's dated `.cpu` files from `-r` are combined with each sample weighted equally. Add a one-line link from the `monitoring_profiles` section of `docs/TestPlanSchema.md`.
+4. **Optional:** downgrade the per-file "Could not create Collectl resource" warning for the no-`.cpu`-files case to debug, or log it once per run. This is noise reduction only.
+
+Order: 1 before 2, because 2 relies on post-processing reading `.cpu.gz`. Item 3 can go with either.
 

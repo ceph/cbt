@@ -26,6 +26,17 @@ class CollectlResource(ResourceResult):
     The collectl output files are expected to be in a 'collectl' subdirectory
     relative to the benchmark output file, with filenames matching the pattern:
     <hostname>-<date>.cpu
+
+    Collectl normally writes a single file named with the date the run started.
+    When it rolls its logs (-r), or reopens its log after a configuration change,
+    one host can leave several dated files. All of these files are read and their
+    samples are combined, so the result is the mean over every sample rather than
+    the mean of the per-file means.
+
+    Every .cpu file in the directory is assumed to belong to one host. Each node
+    writes collectl output to its own local tmp_dir, and sync_files() copies each
+    node's run directory into the archive under a host-suffixed name
+    (<workload>.<host>), so different hosts never share a collectl directory.
     """
 
     @property
@@ -35,39 +46,38 @@ class CollectlResource(ResourceResult):
 
     def _get_resource_output_file_from_file_path(self, file_path: Path) -> Path:
         """
-        Locate the collectl CPU file from the benchmark output file path.
+        Locate the collectl output directory from the benchmark output file path.
+
+        The directory is returned rather than a single file because every .cpu
+        file in it is read by _parse_cpu_file().
 
         Args:
             file_path: Path to benchmark output (e.g., .../json_output.0)
 
         Returns:
-            Path to collectl .cpu file
+            Path to the collectl directory
 
         Raises:
-            FileNotFoundError: If collectl directory or CPU file not found
+            FileNotFoundError: If the collectl directory is missing or has no .cpu files
         """
         collectl_dir = file_path.parent / "collectl"
 
         if not collectl_dir.exists():
             raise FileNotFoundError(f"Collectl directory not found: {collectl_dir}")
 
-        # Find .cpu files (format: hostname-YYYYMMDD.cpu)
-        cpu_files = list(collectl_dir.glob("*.cpu"))
-
-        if not cpu_files:
+        # .cpu files are named hostname-YYYYMMDD.cpu
+        if not any(collectl_dir.glob("*.cpu")):
             raise FileNotFoundError(f"No .cpu files found in {collectl_dir}")
 
-        if len(cpu_files) > 1:
-            log.warning("Multiple .cpu files found in %s, using first: %s", collectl_dir, cpu_files[0])
-
-        return cpu_files[0]
+        return collectl_dir
 
     def _parse(self, data: dict[str, Any]) -> None:
         """
         Parse collectl CPU data and calculate average CPU usage.
 
-        Reads the semicolon-separated CPU file, extracts per-core metrics,
-        and calculates the average total CPU usage across all cores and time samples.
+        Reads every semicolon-separated .cpu file in the collectl directory, extracts
+        per-core metrics, and calculates the average total CPU usage across all cores
+        and time samples.
 
         Args:
             data: Not used for collectl (reads directly from file)
@@ -77,20 +87,57 @@ class CollectlResource(ResourceResult):
             self._cpu = f"{cpu_usage:.2f}"
             self._memory = "0.00"  # Memory not implemented yet
             self._has_been_parsed = True
-        except Exception as e:
-            log.error("Failed to parse collectl data from %s: %s", self._resource_file_path, e)
+        # Any failure must become 0.00 rather than stop post-processing
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            log.error("Failed to parse collectl data in %s: %s", self._resource_file_path, e)
             self._cpu = "0.00"
             self._memory = "0.00"
             self._has_been_parsed = True
 
     def _parse_cpu_file(self) -> float:
         """
-        Parse collectl .cpu file and calculate average CPU usage.
+        Parse every collectl .cpu file for this host and calculate average CPU usage.
+
+        Samples from all the files are pooled, so each sample carries the same weight
+        regardless of which file it came from.
 
         Returns:
             Average CPU usage percentage across all cores and time samples
+
+        Raises:
+            ValueError: If any of the files has no header or no CPU columns
         """
-        with open(self._resource_file_path, encoding="utf-8") as f:
+        cpu_files = sorted(self._resource_file_path.glob("*.cpu"))
+        log.debug("Reading %d collectl .cpu file(s) from %s", len(cpu_files), self._resource_file_path)
+
+        total_cpu_samples: list[float] = []
+        for cpu_file in cpu_files:
+            total_cpu_samples.extend(self._read_cpu_samples(cpu_file))
+
+        if not total_cpu_samples:
+            log.warning("No valid CPU samples found in %s", self._resource_file_path)
+            return 0.0
+
+        # Return average CPU across all samples
+        avg_cpu = sum(total_cpu_samples) / len(total_cpu_samples)
+        log.debug("Parsed %d CPU samples, average: %.2f%%", len(total_cpu_samples), avg_cpu)
+
+        return avg_cpu
+
+    def _read_cpu_samples(self, cpu_file: Path) -> list[float]:
+        """
+        Read the total CPU usage for each time sample in a single collectl .cpu file.
+
+        Args:
+            cpu_file: Path to a collectl .cpu file
+
+        Returns:
+            One total CPU usage value per valid sample line
+
+        Raises:
+            ValueError: If the file has no header line or no CPU columns
+        """
+        with open(cpu_file, encoding="utf-8") as f:
             lines = f.readlines()
 
         # Find header line (starts with #Date;Time;)
@@ -104,17 +151,17 @@ class CollectlResource(ResourceResult):
                 break
 
         if not header_line:
-            raise ValueError("Could not find header line in collectl CPU file")
+            raise ValueError(f"Could not find header line in {cpu_file}")
 
         # Parse header to find CPU column indices
         headers = header_line.strip().split(";")
         cpu_indices = self._find_cpu_columns(headers)
 
         if not cpu_indices["user"] and not cpu_indices["totl"]:
-            raise ValueError("No CPU columns found in collectl header")
+            raise ValueError(f"No CPU columns found in the header of {cpu_file}")
 
-        # Parse data lines and calculate average
-        total_cpu_samples: list[float] = []
+        # Parse data lines into one total CPU value per sample
+        file_samples: list[float] = []
 
         for line in lines[data_start_idx:]:
             line = line.strip()
@@ -128,17 +175,9 @@ class CollectlResource(ResourceResult):
 
             # Calculate total CPU for this sample (sum across all cores)
             sample_cpu = self._calculate_sample_cpu(values, cpu_indices)
-            total_cpu_samples.append(sample_cpu)
+            file_samples.append(sample_cpu)
 
-        if not total_cpu_samples:
-            log.warning("No valid CPU samples found in %s", self._resource_file_path)
-            return 0.0
-
-        # Return average CPU across all samples
-        avg_cpu = sum(total_cpu_samples) / len(total_cpu_samples)
-        log.debug("Parsed %d CPU samples, average: %.2f%%", len(total_cpu_samples), avg_cpu)
-
-        return avg_cpu
+        return file_samples
 
     def _find_cpu_columns(self, headers: list[str]) -> dict[str, list[int]]:
         """
