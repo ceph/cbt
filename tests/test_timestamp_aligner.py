@@ -14,40 +14,47 @@ from post_processing.parsers.timestamp_aligner import TimestampAligner
 class TestTimestampAlignerInitialization:
     """Test TimestampAligner initialization."""
 
-    def test_default_window_size(self):
+    def test_default_window_size(self) -> None:
         """Test default window size is 1000ms (1 second)."""
         aligner = TimestampAligner()
+        # There is no public accessor for the window size. These tests check the constructor's ms to seconds
+        # conversion directly; the effect of the window size on aggregation is covered by TestAlignAndAggregate.
+        # pylint: disable-next=protected-access
         assert aligner._window_size_sec == 1.0
 
-    def test_custom_window_size(self):
+    def test_custom_window_size(self) -> None:
         """Test custom window size."""
         aligner = TimestampAligner(window_size_ms=500)
+        # See test_default_window_size: there is no public accessor for the window size.
+        # pylint: disable-next=protected-access
         assert aligner._window_size_sec == 0.5
 
-    def test_large_window_size(self):
+    def test_large_window_size(self) -> None:
         """Test large window size."""
         aligner = TimestampAligner(window_size_ms=5000)
+        # See test_default_window_size: there is no public accessor for the window size.
+        # pylint: disable-next=protected-access
         assert aligner._window_size_sec == 5.0
 
 
 class TestAlignAndAggregate:
     """Test align_and_aggregate method."""
 
-    def test_empty_dataframes_list(self):
+    def test_empty_dataframes_list(self) -> None:
         """Test with empty list of dataframes."""
         aligner = TimestampAligner()
         result = aligner.align_and_aggregate([], "iops", "sum")
         assert result.empty
         assert list(result.columns) == ["timestamp_sec", "iops", "num_samples"]
 
-    def test_all_none_dataframes(self):
+    def test_all_none_dataframes(self) -> None:
         """Test with all None dataframes."""
         aligner = TimestampAligner()
         result = aligner.align_and_aggregate([None, None], "iops", "sum")
         assert result.empty
         assert list(result.columns) == ["timestamp_sec", "iops", "num_samples"]
 
-    def test_all_empty_dataframes(self):
+    def test_all_empty_dataframes(self) -> None:
         """Test with all empty dataframes."""
         aligner = TimestampAligner()
         df1 = pd.DataFrame(columns=["timestamp_sec", "iops"])
@@ -55,7 +62,7 @@ class TestAlignAndAggregate:
         result = aligner.align_and_aggregate([df1, df2], "iops", "sum")
         assert result.empty
 
-    def test_single_dataframe_sum(self):
+    def test_single_dataframe_sum(self) -> None:
         """Test with single dataframe using sum aggregation."""
         aligner = TimestampAligner(window_size_ms=1000)
         df = pd.DataFrame({"timestamp_sec": [0.5, 1.5, 2.5], "iops": [100, 200, 300]})
@@ -66,7 +73,7 @@ class TestAlignAndAggregate:
         assert result["iops"].tolist() == [100, 200, 300]
         assert result["num_samples"].tolist() == [1, 1, 1]
 
-    def test_multiple_dataframes_sum(self):
+    def test_multiple_dataframes_sum(self) -> None:
         """Test with multiple dataframes using sum aggregation."""
         aligner = TimestampAligner(window_size_ms=1000)
         df1 = pd.DataFrame({"timestamp_sec": [0.5, 1.5], "iops": [100, 200]})
@@ -79,7 +86,7 @@ class TestAlignAndAggregate:
         assert result["iops"].tolist() == [150, 350]  # 100+50, 200+150
         assert result["num_samples"].tolist() == [2, 2]
 
-    def test_aggregation_mean(self):
+    def test_aggregation_mean(self) -> None:
         """Test mean aggregation."""
         aligner = TimestampAligner(window_size_ms=1000)
         df1 = pd.DataFrame({"timestamp_sec": [0.5, 1.5], "latency_ms": [10.0, 20.0]})
@@ -89,7 +96,7 @@ class TestAlignAndAggregate:
         assert len(result) == 2
         assert result["latency_ms"].tolist() == [15.0, 25.0]  # (10+20)/2, (20+30)/2
 
-    def test_aggregation_max(self):
+    def test_aggregation_max(self) -> None:
         """Test max aggregation."""
         aligner = TimestampAligner(window_size_ms=1000)
         df1 = pd.DataFrame({"timestamp_sec": [0.5, 1.5], "latency_ms": [10.0, 20.0]})
@@ -99,14 +106,14 @@ class TestAlignAndAggregate:
         assert len(result) == 2
         assert result["latency_ms"].tolist() == [20.0, 20.0]  # max(10,20), max(20,15)
 
-    def test_invalid_aggregation_method(self):
+    def test_invalid_aggregation_method(self) -> None:
         """Test with invalid aggregation method."""
         aligner = TimestampAligner()
         df = pd.DataFrame({"timestamp_sec": [0.5], "iops": [100]})
         with pytest.raises(ValueError, match="Unknown aggregation method"):
-            aligner.align_and_aggregate([df], "iops", "invalid")
+            aligner.align_and_aggregate([df], "iops", "invalid")  # type: ignore[arg-type]
 
-    def test_mixed_none_and_valid_dataframes(self):
+    def test_mixed_none_and_valid_dataframes(self) -> None:
         """Test with mix of None and valid dataframes."""
         aligner = TimestampAligner(window_size_ms=1000)
         df1 = pd.DataFrame({"timestamp_sec": [0.5], "iops": [100]})
@@ -117,7 +124,7 @@ class TestAlignAndAggregate:
         assert len(result) == 1
         assert result["iops"].tolist() == [150]
 
-    def test_small_window_size(self):
+    def test_small_window_size(self) -> None:
         """Test with small window size (100ms)."""
         aligner = TimestampAligner(window_size_ms=100)
         df = pd.DataFrame({"timestamp_sec": [0.05, 0.15, 0.25], "iops": [100, 200, 300]})
@@ -126,7 +133,18 @@ class TestAlignAndAggregate:
         assert len(result) == 3
         assert result["timestamp_sec"].tolist() == [0.0, 0.1, 0.2]
 
-    def test_large_window_size(self):
+    def test_samples_on_window_boundaries_are_not_merged(self) -> None:
+        """Samples exactly one window apart must land in separate windows (no float floor-division error)."""
+        aligner = TimestampAligner(window_size_ms=100)
+        timestamps = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.9]
+        df = pd.DataFrame({"timestamp_sec": timestamps, "iops": [10] * len(timestamps)})
+        result = aligner.align_and_aggregate([df], "iops", "sum")
+
+        assert result["timestamp_sec"].tolist() == timestamps
+        assert result["num_samples"].tolist() == [1] * len(timestamps)
+        assert result["iops"].tolist() == [10] * len(timestamps)
+
+    def test_large_window_size(self) -> None:
         """Test with large window size (5 seconds)."""
         aligner = TimestampAligner(window_size_ms=5000)
         df = pd.DataFrame({"timestamp_sec": [1.0, 2.0, 3.0, 6.0], "iops": [100, 200, 300, 400]})
@@ -140,20 +158,20 @@ class TestAlignAndAggregate:
 class TestCalculatePercentiles:
     """Test calculate_percentiles method."""
 
-    def test_empty_dataframes_list(self):
+    def test_empty_dataframes_list(self) -> None:
         """Test with empty list of dataframes."""
         aligner = TimestampAligner()
         result = aligner.calculate_percentiles([])
         assert result.empty
         assert "timestamp_sec" in result.columns
 
-    def test_all_none_dataframes(self):
+    def test_all_none_dataframes(self) -> None:
         """Test with all None dataframes."""
         aligner = TimestampAligner()
-        result = aligner.calculate_percentiles([None, None])
+        result = aligner.calculate_percentiles([None, None])  # type: ignore[list-item]
         assert result.empty
 
-    def test_all_empty_dataframes(self):
+    def test_all_empty_dataframes(self) -> None:
         """Test with all empty dataframes."""
         aligner = TimestampAligner()
         df1 = pd.DataFrame(columns=["timestamp_sec", "latency_ms"])
@@ -161,7 +179,7 @@ class TestCalculatePercentiles:
         result = aligner.calculate_percentiles([df1, df2])
         assert result.empty
 
-    def test_default_percentiles(self):
+    def test_default_percentiles(self) -> None:
         """Test with default percentiles (50, 95, 99)."""
         aligner = TimestampAligner(window_size_ms=1000)
         df = pd.DataFrame({"timestamp_sec": [0.5] * 100, "latency_ms": list(range(100))})
@@ -176,7 +194,7 @@ class TestCalculatePercentiles:
         assert result["p95_latency_ms"].iloc[0] == pytest.approx(94.05, rel=0.1)
         assert result["p99_latency_ms"].iloc[0] == pytest.approx(98.01, rel=0.1)
 
-    def test_custom_percentiles(self):
+    def test_custom_percentiles(self) -> None:
         """Test with custom percentiles."""
         aligner = TimestampAligner(window_size_ms=1000)
         df = pd.DataFrame({"timestamp_sec": [0.5] * 100, "latency_ms": list(range(100))})
@@ -186,7 +204,7 @@ class TestCalculatePercentiles:
         assert "p75_latency_ms" in result.columns
         assert "p50_latency_ms" not in result.columns
 
-    def test_multiple_time_windows(self):
+    def test_multiple_time_windows(self) -> None:
         """Test percentiles across multiple time windows."""
         aligner = TimestampAligner(window_size_ms=1000)
         df = pd.DataFrame(
@@ -197,7 +215,18 @@ class TestCalculatePercentiles:
         assert len(result) == 2
         assert result["timestamp_sec"].tolist() == [0.0, 1.0]
 
-    def test_multiple_dataframes(self):
+    def test_samples_on_window_boundaries_are_not_merged(self) -> None:
+        """Samples exactly one window apart must land in separate percentile windows."""
+        aligner = TimestampAligner(window_size_ms=100)
+        timestamps = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.9]
+        latencies = [float(i) for i in range(len(timestamps))]
+        df = pd.DataFrame({"timestamp_sec": timestamps, "latency_ms": latencies})
+        result = aligner.calculate_percentiles([df], percentiles=[50])
+
+        assert result["timestamp_sec"].tolist() == timestamps
+        assert result["p50_latency_ms"].tolist() == latencies
+
+    def test_multiple_dataframes(self) -> None:
         """Test percentiles with multiple dataframes."""
         aligner = TimestampAligner(window_size_ms=1000)
         df1 = pd.DataFrame({"timestamp_sec": [0.5] * 50, "latency_ms": list(range(50))})
@@ -211,19 +240,19 @@ class TestCalculatePercentiles:
 class TestMergeMetrics:
     """Test merge_metrics method."""
 
-    def test_no_dataframes(self):
+    def test_no_dataframes(self) -> None:
         """Test with no dataframes."""
         aligner = TimestampAligner()
         result = aligner.merge_metrics()
         assert result.empty
 
-    def test_all_none_dataframes(self):
+    def test_all_none_dataframes(self) -> None:
         """Test with all None dataframes."""
         aligner = TimestampAligner()
-        result = aligner.merge_metrics(None, None)
+        result = aligner.merge_metrics(None, None)  # type: ignore[arg-type]
         assert result.empty
 
-    def test_all_empty_dataframes(self):
+    def test_all_empty_dataframes(self) -> None:
         """Test with all empty dataframes."""
         aligner = TimestampAligner()
         df1 = pd.DataFrame()
@@ -231,7 +260,7 @@ class TestMergeMetrics:
         result = aligner.merge_metrics(df1, df2)
         assert result.empty
 
-    def test_single_dataframe(self):
+    def test_single_dataframe(self) -> None:
         """Test with single dataframe."""
         aligner = TimestampAligner()
         df = pd.DataFrame({"timestamp_sec": [0.0, 1.0], "iops": [100, 200]})
@@ -241,7 +270,7 @@ class TestMergeMetrics:
         assert list(result.columns) == ["timestamp_sec", "iops"]
         pd.testing.assert_frame_equal(result, df)
 
-    def test_merge_two_dataframes(self):
+    def test_merge_two_dataframes(self) -> None:
         """Test merging two dataframes."""
         aligner = TimestampAligner()
         df1 = pd.DataFrame({"timestamp_sec": [0.0, 1.0], "iops": [100, 200]})
@@ -253,7 +282,7 @@ class TestMergeMetrics:
         assert result["iops"].tolist() == [100, 200]
         assert result["latency_ms"].tolist() == [10.0, 20.0]
 
-    def test_merge_with_different_timestamps(self):
+    def test_merge_with_different_timestamps(self) -> None:
         """Test merging dataframes with different timestamps (outer join)."""
         aligner = TimestampAligner()
         df1 = pd.DataFrame({"timestamp_sec": [0.0, 1.0], "iops": [100, 200]})
@@ -265,7 +294,7 @@ class TestMergeMetrics:
         assert result["iops"].tolist()[0] == 100
         assert pd.isna(result["iops"].tolist()[2])  # NaN for missing value
 
-    def test_merge_multiple_dataframes(self):
+    def test_merge_multiple_dataframes(self) -> None:
         """Test merging multiple dataframes."""
         aligner = TimestampAligner()
         df1 = pd.DataFrame({"timestamp_sec": [0.0, 1.0], "iops": [100, 200]})
@@ -276,7 +305,7 @@ class TestMergeMetrics:
         assert len(result) == 2
         assert set(result.columns) == {"timestamp_sec", "iops", "latency_ms", "bandwidth_mb"}
 
-    def test_merge_removes_duplicate_columns(self):
+    def test_merge_removes_duplicate_columns(self) -> None:
         """Test that merge removes duplicate columns."""
         aligner = TimestampAligner()
         df1 = pd.DataFrame({"timestamp_sec": [0.0, 1.0], "iops": [100, 200], "extra": [1, 2]})
@@ -287,7 +316,7 @@ class TestMergeMetrics:
         assert "iops_dup" not in result.columns
         assert "iops" in result.columns
 
-    def test_merge_sorts_by_timestamp(self):
+    def test_merge_sorts_by_timestamp(self) -> None:
         """Test that merge sorts results by timestamp."""
         aligner = TimestampAligner()
         df1 = pd.DataFrame({"timestamp_sec": [2.0, 0.0, 1.0], "iops": [300, 100, 200]})
@@ -296,22 +325,25 @@ class TestMergeMetrics:
 
         assert result["timestamp_sec"].tolist() == [0.0, 1.0, 2.0]
 
-    def test_merge_with_none_and_valid_dataframes(self):
+    def test_merge_with_none_and_valid_dataframes(self) -> None:
         """Test merging with mix of None and valid dataframes."""
         aligner = TimestampAligner()
         df1 = pd.DataFrame({"timestamp_sec": [0.0, 1.0], "iops": [100, 200]})
         df2 = None
         df3 = pd.DataFrame({"timestamp_sec": [0.0, 1.0], "latency_ms": [10.0, 20.0]})
-        result = aligner.merge_metrics(df1, df2, df3)
+        result = aligner.merge_metrics(df1, df2, df3)  # type: ignore[arg-type]
 
         assert len(result) == 2
         assert set(result.columns) == {"timestamp_sec", "iops", "latency_ms"}
 
 
+# A test class is a grouping of related tests, not a public API, so the "too few public methods" check does not
+# apply. This class holds the one end-to-end test; the per-method tests are in the classes above.
+# pylint: disable-next=too-few-public-methods
 class TestIntegration:
     """Integration tests combining multiple methods."""
 
-    def test_full_workflow(self):
+    def test_full_workflow(self) -> None:
         """Test complete workflow: align, calculate percentiles, merge."""
         aligner = TimestampAligner(window_size_ms=1000)
 
