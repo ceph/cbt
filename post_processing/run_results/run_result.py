@@ -500,19 +500,21 @@ class RunResult(ABC):  # pylint: disable=too-many-instance-attributes
                 )
         return merged
 
-    def _check_no_dropped_sources(
+    def _find_dropped_sources(
         self,
         test_config: tuple[str, str, str, str],
         existing_cpu: dict[str, str],
         existing_mem: dict[str, str],
         new_resource_data: dict[str, dict[str, str]],
-    ) -> None:
+    ) -> set[str]:
         """
-        Reject a volume whose shared-directory sources are missing compared with earlier volumes.
+        Identify shared-directory sources missing from the current volume compared with earlier volumes.
 
         A shared source (e.g. collectl, top) seen in earlier volumes of the same test
-        configuration but absent from the current volume means the source data has been
-        corrupted or partially copied, so an accurate average cannot be guaranteed.
+        configuration but absent from the current volume means the source data may have
+        been corrupted or partially copied. Resource data is only needed if resources are
+        plotted, so this must not abort post processing: a warning is logged and the caller
+        leaves the accumulated values for these sources unchanged.
 
         Args:
             test_config: Tuple of (operation, blocksize, iodepth, number_of_jobs)
@@ -520,17 +522,21 @@ class RunResult(ABC):  # pylint: disable=too-many-instance-attributes
             existing_mem: Previously stored memory values by source
             new_resource_data: Resource data from the current volume file
 
-        Raises:
-            ValueError: If a previously seen shared source is absent from the current volume
+        Returns:
+            Set of shared source names seen in earlier volumes but absent from this one
         """
         previously_seen: set[str] = (set(existing_cpu) | set(existing_mem)) - self._SUMMED_RESOURCE_SOURCES
         current_sources: set[str] = set(new_resource_data.get("cpu", {})) | set(new_resource_data.get("memory", {}))
         dropped: set[str] = previously_seen - current_sources
         if dropped:
-            raise ValueError(
-                f"Resource source(s) {sorted(dropped)} for test configuration {test_config} were found in earlier "
-                "volumes but are missing from the current volume; the source data appears corrupted or incomplete."
+            log.warning(
+                "Resource source(s) %s for test configuration %s were found in earlier volumes but are missing "
+                "from the current volume; the source data appears corrupted or incomplete. "
+                "The missing volume is ignored for these sources.",
+                sorted(dropped),
+                test_config,
             )
+        return dropped
 
     def _merge_resource_data(
         self,
@@ -568,8 +574,9 @@ class RunResult(ABC):  # pylint: disable=too-many-instance-attributes
         existing_mem_raw: Union[str, dict[str, str]] = existing_iodepth.get("memory", {})
         existing_cpu: dict[str, str] = existing_cpu_raw if isinstance(existing_cpu_raw, dict) else {}
         existing_mem: dict[str, str] = existing_mem_raw if isinstance(existing_mem_raw, dict) else {}
-        self._check_no_dropped_sources(test_config, existing_cpu, existing_mem, new_resource_data)
-        missing_sources = self._find_missing_shared_sources(new_resource_data)
+        missing_sources = self._find_missing_shared_sources(new_resource_data) | self._find_dropped_sources(
+            test_config, existing_cpu, existing_mem, new_resource_data
+        )
 
         return {
             "cpu": self._merge_metric_dict(

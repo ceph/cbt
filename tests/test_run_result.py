@@ -643,8 +643,10 @@ class TestMergeResourceData:
             assert merged["cpu"]["collectl"] == "40.00"
             assert merged["memory"]["collectl"] == "100.00"
 
-    def test_previously_seen_source_absent_from_volume_raises(self) -> None:
-        """A shared source seen in earlier volumes but absent now indicates corrupted source data."""
+    def test_previously_seen_source_absent_from_volume_warns_and_does_not_raise(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A shared source seen in earlier volumes but absent now must not abort post processing."""
         with tempfile.TemporaryDirectory() as tmpdir:
             result = self._make_rbdfio(tmpdir)
             test_config = ("randread", "4096", "32", "1")
@@ -655,8 +657,71 @@ class TestMergeResourceData:
             result._resource_volume_counts[test_config] = 1
             result._resource_source_counts[(test_config, "collectl")] = 1
 
-            with pytest.raises(ValueError, match="collectl"):
-                result._merge_resource_data(test_config, {"cpu": {"fio": "15.00"}, "memory": {"fio": "0.00"}})
+            with caplog.at_level("WARNING", logger="cbt.formatter"):
+                merged = result._merge_resource_data(test_config, {"cpu": {"fio": "15.00"}, "memory": {"fio": "0.00"}})
+
+            assert merged["cpu"]["collectl"] == "40.00", "accumulated collectl cpu must be kept unchanged"
+            assert merged["memory"]["collectl"] == "100.00", "accumulated collectl memory must be kept unchanged"
+            assert any(
+                "collectl" in record.getMessage() and record.levelname == "WARNING" for record in caplog.records
+            ), "a warning naming the dropped source must be logged"
+
+    def test_dropped_source_does_not_dilute_average_or_count(self) -> None:
+        """A volume without collectl data must not change the collectl average or its source count."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = self._make_rbdfio(tmpdir)
+            test_config = ("randread", "4096", "32", "1")
+            stored_data: InternalFormattedOutputType = {
+                "randread": {
+                    "1": {
+                        "4096": {
+                            "32": {
+                                "cpu": {"fio": "10.00", "collectl": "40.00"},
+                                "memory": {"fio": "0.00", "collectl": "0.00"},
+                            }
+                        }
+                    }
+                }
+            }
+            result._processed_data = stored_data
+            result._resource_volume_counts[test_config] = 1
+            result._resource_source_counts[(test_config, "collectl")] = 1
+
+            merged = result._merge_resource_data(test_config, {"cpu": {"fio": "15.00"}, "memory": {"fio": "0.00"}})
+
+            assert float(merged["cpu"]["fio"]) == pytest.approx(25.00), "fio must still be summed"
+            assert merged["cpu"]["collectl"] == "40.00"
+            assert result._resource_source_counts[(test_config, "collectl")] == 1
+
+    def test_dropped_source_across_volumes_converts_without_error(self) -> None:
+        """RBDFIO.get() must complete when a later volume has no collectl directory."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir)
+            volume_data = TestResourceAggregationIntegration()._make_volume_data()
+            for index in range(2):
+                volume_dir = path / f"vol{index}"
+                volume_dir.mkdir()
+                (volume_dir / f"json_output.{index}").write_text(json.dumps(volume_data))
+
+            collectl_resource = Mock()
+            collectl_resource.source = "collectl"
+            collectl_resource.get.return_value = {"source": "collectl", "cpu": "40.00", "memory": "10.00"}
+            fio_resource = Mock()
+            fio_resource.source = "fio"
+            fio_resource.get.return_value = {"source": "fio", "cpu": "5.00", "memory": "0.00"}
+
+            with patch(
+                "post_processing.run_results.run_result.get_all_resources",
+                side_effect=[[fio_resource, collectl_resource], [fio_resource]],
+            ):
+                data = RBDFIO(path, "json_output").get()
+
+            iodepth_entry = data["randread"]["1"]["4096"]["32"]
+            assert isinstance(iodepth_entry, dict)
+            cpu_entry = iodepth_entry["cpu"]
+            assert isinstance(cpu_entry, dict)
+            assert float(cpu_entry["collectl"]) == pytest.approx(40.00)
+            assert float(cpu_entry["fio"]) == pytest.approx(10.00)
 
 
 class TestResourceAggregationIntegration:

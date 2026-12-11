@@ -590,6 +590,96 @@ class TestCommonFormatPlotterHelperMethods(unittest.TestCase):
         self.assertEqual(second_call_arg, {"collectl": "45.5", "fio": "0.5"})
 
     @patch("post_processing.plotter.common_format_plotter.log")
+    def test_extract_plot_data_warns_when_cpu_source_missing_for_some_queue_depths(self, mock_log: MagicMock) -> None:
+        """A resource source present for some queue depths only is reported when resources are plotted"""
+        mock_axes = MagicMock(spec=Axes)
+        mock_io_plotter = MagicMock(spec=IOPlotter)
+        mock_cpu_plotter = MagicMock(spec=CPUPlotter)
+
+        sorted_plot_data: PlotDataType = {
+            "1": {
+                "blocksize": "4096",
+                "bandwidth_bytes": "1000000",
+                "iops": "250",
+                "latency": "5000000",
+                "cpu": {"collectl": "39.75", "fio": "0.288828"},
+            },
+            "2": {
+                "blocksize": "4096",
+                "bandwidth_bytes": "2000000",
+                "iops": "500",
+                "latency": "4000000",
+                "cpu": {"fio": "0.5"},
+            },
+        }
+
+        self.plotter._extract_plot_data(sorted_plot_data, mock_axes, mock_io_plotter, mock_cpu_plotter, False, True)
+
+        warnings = [str(call) for call in mock_log.warning.call_args_list]
+        self.assertTrue(
+            any("collectl" in warning and "incomplete" in warning.lower() for warning in warnings),
+            f"Expected a warning about incomplete collectl data, got {warnings}",
+        )
+
+    @patch("post_processing.plotter.common_format_plotter.log")
+    def test_extract_plot_data_no_incomplete_source_warning_when_resources_not_plotted(
+        self, mock_log: MagicMock
+    ) -> None:
+        """Missing resource sources must be ignored completely when resource plotting is off"""
+        mock_axes = MagicMock(spec=Axes)
+        mock_io_plotter = MagicMock(spec=IOPlotter)
+        mock_cpu_plotter = MagicMock(spec=CPUPlotter)
+
+        sorted_plot_data: PlotDataType = {
+            "1": {
+                "blocksize": "4096",
+                "bandwidth_bytes": "1000000",
+                "iops": "250",
+                "latency": "5000000",
+                "cpu": {"collectl": "39.75", "fio": "0.288828"},
+            },
+            "2": {
+                "blocksize": "4096",
+                "bandwidth_bytes": "2000000",
+                "iops": "500",
+                "latency": "4000000",
+                "cpu": {"fio": "0.5"},
+            },
+        }
+
+        self.plotter._extract_plot_data(sorted_plot_data, mock_axes, mock_io_plotter, mock_cpu_plotter, False, False)
+
+        mock_log.warning.assert_not_called()
+
+    @patch("post_processing.plotter.common_format_plotter.log")
+    def test_extract_plot_data_no_incomplete_source_warning_when_sources_consistent(self, mock_log: MagicMock) -> None:
+        """No warning when every queue depth reports the same set of resource sources"""
+        mock_axes = MagicMock(spec=Axes)
+        mock_io_plotter = MagicMock(spec=IOPlotter)
+        mock_cpu_plotter = MagicMock(spec=CPUPlotter)
+
+        sorted_plot_data: PlotDataType = {
+            "1": {
+                "blocksize": "4096",
+                "bandwidth_bytes": "1000000",
+                "iops": "250",
+                "latency": "5000000",
+                "cpu": {"collectl": "39.75", "fio": "0.288828"},
+            },
+            "2": {
+                "blocksize": "4096",
+                "bandwidth_bytes": "2000000",
+                "iops": "500",
+                "latency": "4000000",
+                "cpu": {"collectl": "45.5", "fio": "0.5"},
+            },
+        }
+
+        self.plotter._extract_plot_data(sorted_plot_data, mock_axes, mock_io_plotter, mock_cpu_plotter, False, True)
+
+        mock_log.warning.assert_not_called()
+
+    @patch("post_processing.plotter.common_format_plotter.log")
     def test_extract_plot_data_multi_source_cpu_with_invalid_values(self, mock_log: MagicMock) -> None:
         """Test _extract_plot_data handles multi-source CPU data with some invalid values"""
         mock_axes = MagicMock(spec=Axes)

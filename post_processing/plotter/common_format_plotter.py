@@ -255,6 +255,39 @@ class CommonFormatPlotter(ABC):
         if not sorted_plot_data:
             raise ValueError("Cannot extract plot data from empty dataset")
 
+    def _warn_if_cpu_sources_incomplete(self, sorted_plot_data: PlotDataType) -> None:
+        """
+        Warn if a CPU resource source is reported for some queue depths but not all of them.
+
+        This is only called when resource usage is going to be plotted, so a gap in the
+        monitoring data (for example a missing collectl directory for one volume) is only
+        reported when it affects the plot being produced.
+
+        Args:
+            sorted_plot_data: Performance data by queue depth
+        """
+        sources_by_queue_depth: dict[str, set[str]] = {}
+        for queue_depth, data in sorted_plot_data.items():
+            cpu_value: Union[dict[str, str], str, None] = data.get("cpu")
+            if isinstance(cpu_value, dict):
+                sources_by_queue_depth[queue_depth] = set(cpu_value)
+
+        if not sources_by_queue_depth:
+            return
+
+        all_sources: set[str] = set().union(*sources_by_queue_depth.values())
+        for source in sorted(all_sources):
+            missing_depths: list[str] = [
+                queue_depth for queue_depth, sources in sources_by_queue_depth.items() if source not in sources
+            ]
+            if missing_depths:
+                log.warning(
+                    "Resource data for source '%s' is incomplete: it is missing for queue depth(s) %s. "
+                    "The resource usage plot for this source may be inaccurate.",
+                    source,
+                    ", ".join(missing_depths),
+                )
+
     def _process_cpu_data(
         self,
         data: IodepthDataType,
@@ -409,6 +442,9 @@ class CommonFormatPlotter(ABC):
             ValueError: If sorted_plot_data is empty or contains invalid entries
         """
         self._validate_input_data(sorted_plot_data)
+
+        if plot_resource_usage:
+            self._warn_if_cpu_sources_incomplete(sorted_plot_data)
 
         # Initialize data collectors
         data_collector = PlotDataCollector()
