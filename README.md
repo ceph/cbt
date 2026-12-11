@@ -5,9 +5,10 @@
 >
 > The [`main`](https://github.com/ceph/cbt/tree/main) branch is the new default branch for ongoing development
 > which contains the latest features and code for CBT.
-> 
+>
 > Also see information about the new [release structure](docs/ReleaseStructure.md) for CBT
 > following the release of Ceph v21.x (Umbrella).
+>
 ---
 
 ## INTRODUCTION
@@ -73,12 +74,12 @@ uv itself from your package repository or by running ```pip install uv```
 
 ### Tools
 
- 1. ssh (and scp) - remote secure command executation and data 
+ 1. ssh (and scp) - remote secure command executation and data
     transfer
  2. pdsh (and pdcp) - a parallel ssh and scp implementation. Note this is no longer available in ROCKY 10 Linux
  3. ceph - A scalable distributed storage system
 
-Note that pdsh is not packaged for RHEL7 and CentOS 7 based distributations 
+Note that pdsh is not packaged for RHEL7 and CentOS 7 based distributations
 at this time, though the rawhide pdsh packages install and are usable.  The
 RPMs for these packages are available here:
 
@@ -93,10 +94,9 @@ Optional tools and benchmarks can be used if desired:
  3. seekwatcher - create graphs and movies from blktrace data
  4. perf - system and process profiling
  5. valgrind - runtime memory and cpu profiling of specific processes
- 6. fio - benchmark suite with integrated posix, libaio, and librbd 
+ 6. fio - benchmark suite with integrated posix, libaio, and librbd
     support
- 7. cosbench - object storage benchmark from Intel
- 8. pytest - to run the unit tests.
+ 7. cosbench - Support is deprecated in the Main branch, and will be removed in the future.
 
 ## USER AND NODE SETUP
 
@@ -116,11 +116,17 @@ to run cbt must be able to issue passwordless ssh commands as the specified
 user.  This can be accomplished by creating a passwordless ssh key:
 
 ```bash
-ssh-keygen -t dsa
+ssh-keygen -t ed25519 -f ~/.ssh/your-key-filename -C "your-key-comment" -a 100
 ```
+This advice is current as of December 2026. You should always follow the latest recommendations for generating a
+secure ssh key.
 
 and copying the resulting public key in the ~/.ssh to the ~/.ssh/authorized_key
 file on all remote hosts.
+
+```bash
+ssh-copy-id -i your-key-filename.pub user@host
+```
 
 This user must also be able to run certain commands with sudo.  The easiest
 method to enable this is to simply enable blanket passwordless sudo access for
@@ -132,7 +138,7 @@ may be acommplished by running visudo and adding something like:
 <user>    ALL=(ALL)       NOPASSWD:ALL
 ```
 
-Where `<user>` is the user that will have password sudo access.  
+Where `<user>` is the user that will have password sudo access.
 Please see your OS documentation for specific details.
 
 In addition to the above, it will be required to add all osds and mons into the
@@ -144,10 +150,10 @@ tty. If this is the case, commend out the `Defaults requiretty` line in visudo.
 
 ## DISK PARTITIONING
 
-Currently CBT looks for specific partition labels in 
-`/dev/disk/by-partlabel` for the Ceph OSD data and journal partitions.  
-At some point in the future this will be made more flexible, for now 
-this is the expected behavior.  Specifically on each OSD host 
+Currently CBT looks for specific partition labels in
+`/dev/disk/by-partlabel` for the Ceph OSD data and journal partitions.
+At some point in the future this will be made more flexible, for now
+this is the expected behavior.  Specifically on each OSD host
 partitions should be specified with the following gpt labels:
 
 ```
@@ -155,10 +161,10 @@ osd-device-<num>-data
 osd-device-<num>-journal
 ```
 
-where `<num>` is a device ordered starting at 0 and ending with the 
-last device on the system.  Currently cbt assumes that all nodes in 
-the system have the same number of devices.  A script is available 
-that shows an example of how we create partition labels in our test 
+where `<num>` is a device ordered starting at 0 and ending with the
+last device on the system.  Currently cbt assumes that all nodes in
+the system have the same number of devices.  A script is available
+that shows an example of how we create partition labels in our test
 lab here:
 
 <https://github.com/ceph/cbt/blob/master/tools/mkpartmagna.sh>
@@ -220,7 +226,7 @@ are to be used in this test:
         auth service required = none
         auth client required = none
         keyring = /tmp/cbt/ceph/keyring
-        osd pg bits = 8  
+        osd pg bits = 8
         osd pgp bits = 8
         log to syslog = false
         log file = /tmp/cbt/ceph/log/$name.log
@@ -241,9 +247,9 @@ are to be used in this test:
 
 [mon]
         mon data = /tmp/cbt/ceph/mon.$id
-        
+
 [mon.a]
-        host = burnupiX 
+        host = burnupiX
         mon addr = 127.0.0.1:6789
 
 [osd.0]
@@ -252,7 +258,7 @@ are to be used in this test:
         osd journal = /dev/disk/by-partlabel/osd-device-0-journal
 ```
 
-To run this benchmark suite, cbt is launched with an output archive 
+To run this benchmark suite, cbt is launched with an output archive
 directory to store the results and the yaml configuration file to use:
 
 ```bash
@@ -271,6 +277,11 @@ files to create parametric sweeps of tests.  A script in the tools directory
 called mkcephconf.py lets you automatically generate hundreds or thousands of
 ceph.conf files from defined ranges of different options that can then be used
 with cbt in this way.
+
+## NEW FEATURES
+
+Design for future and in-progress work can be found in the [plans](docs/plans/README.md) sub-directory. These plans are
+subject to change
 
 ## RECENT FEATURES
 
