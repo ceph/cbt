@@ -13,11 +13,11 @@ from unittest.mock import MagicMock
 
 from matplotlib.axes import Axes
 
+from post_processing.common import BYTES_TO_MB_DIVISOR
 from post_processing.plotter.time_series_bandwidth_plotter import (
     BANDWIDTH_PLOT_DEFAULT_COLOUR,
     BANDWIDTH_PLOT_LABEL,
     BANDWIDTH_Y_LABEL,
-    BYTES_TO_MB_DIVISOR,
     TimeSeriesBandwidthPlotter,
 )
 

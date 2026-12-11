@@ -12,12 +12,10 @@ from unittest.mock import MagicMock, patch
 
 from matplotlib.axes import Axes
 
-from post_processing.common import KB_CONVERSION_FACTOR
+from post_processing.common import BYTES_TO_MB_DIVISOR, KB_CONVERSION_FACTOR, NANOSECONDS_TO_MS_DIVISOR
 from post_processing.plotter.common_format_plotter import (
     BLOCKSIZE_THRESHOLD_KB,
-    BYTES_TO_MB_DIVISOR,
     ERROR_BAR_CAP_SIZE,
-    NANOSECONDS_TO_MS_DIVISOR,
     CommonFormatPlotter,
 )
 from post_processing.plotter.cpu_plotter import CPUPlotter
