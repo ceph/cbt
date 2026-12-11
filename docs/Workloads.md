@@ -45,3 +45,25 @@ workloads:
         iodepth: [ 1, 4, 8 ]
 
 ```
+
+## Options written with no value
+
+An option written with no value parses as null and counts as not set at all, so the option
+falls back to its own default instead of reaching the exerciser as the literal string `None`:
+
+```yaml
+workloads:
+      test1:
+        mode: 'randwrite'
+        time:
+        random_distribution:
+        norandommap:
+```
+
+produces no `--runtime`, no `--random_distribution` and no `--norandommap`:
+
+```
+sudo fio --ioengine=rbd ... --rw=randwrite --output-format=json,normal --bs=4194304 --end_fsync=0 ...
+```
+
+To switch a flag on, give it a value: `norandommap: true`.

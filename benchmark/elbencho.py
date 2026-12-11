@@ -10,9 +10,11 @@ from typing import Any
 import yaml
 
 import settings
+from command.command import require_int
 from monitoring.monitoring_factory import MonitoringFactory
 from remote.async_ssh import AsyncSSHExecutor
 from remote.remote_executor import RemoteExecutor
+from workloads.workload_types import WorkloadType
 
 from .benchmark import Benchmark
 
@@ -31,6 +33,10 @@ class Elbencho(Benchmark):
         config["s3_session_token"] = self.auth.get("s3_session_token", "")
         config.pop("auth", None)
 
+        # Before super().__init__(), which builds the Workloads and would hit
+        # an AttributeError on a malformed section first.
+        self._validate_workloads_shape(config.get("workloads", {}))
+
         super().__init__(archive_dir, cluster, config)  # type: ignore[no-untyped-call]
 
         self.cmd_path = config.get("cmd_path", "/usr/local/bin/elbencho")
@@ -41,12 +47,9 @@ class Elbencho(Benchmark):
 
         self.base_run_dir = self.run_dir
 
-        workloads = config.get("workloads", {})
-        if not isinstance(workloads, dict):
-            raise ValueError(f"workloads must be a dict, got {type(workloads).__name__}")
-        self._validate_workloads(workloads)
+        self._validate_workloads()
 
-        for wl_name, wl_params in workloads.items():
+        for wl_name, wl_params in config.get("workloads", {}).items():
             logger.info("Elbencho workload '%s': %s", wl_name, wl_params)
 
     # ------------------------------------------------------------------
@@ -119,7 +122,7 @@ class Elbencho(Benchmark):
 
         self.dropcaches()
         # TODO: call super().run() once Benchmark.run() is executor-driven and
-        # is no longer using AsyncIO.
+        # is no longer using pdsh.
         self._remote.make_remote_dir(settings.getnodes("clients"), self.run_dir)  # type: ignore[no-untyped-call]
         self.cluster.dump_config(self.run_dir)
 
@@ -138,23 +141,49 @@ class Elbencho(Benchmark):
     # Validation
     # ------------------------------------------------------------------
 
-    def _validate_workloads(self, workloads: dict[str, Any]) -> None:
-        """Fail early with a precise error rather than mid-run inside the pipeline."""
+    @staticmethod
+    def _validate_workloads_shape(workloads: Any) -> None:
+        """Reject a malformed workloads section with a message naming the culprit."""
+        if not isinstance(workloads, dict):
+            raise ValueError(f"workloads must be a dict, got {type(workloads).__name__}")
+
         for name, params in workloads.items():
             if not isinstance(params, dict):
                 raise ValueError(f"workload '{name}' must be a dict")
-            for field in ("mode", "s3_bucket"):
-                if field not in params:
-                    raise ValueError(f"workload '{name}' missing required key '{field}'")
-            for field in ("threads", "iodepth"):
-                values = params.get(field)
-                if values is None:
-                    continue
-                for value in (values if isinstance(values, list) else [values]):
-                    try:
-                        int(value)
-                    except (TypeError, ValueError) as exc:
-                        raise ValueError(f"workload '{name}': {field} value {value!r} is not an integer") from exc
+
+    def _validate_workloads(self) -> None:
+        """Fail early with a precise error rather than mid-run inside the pipeline.
+
+        Validates the options the Workloads pipeline resolved, so what is
+        checked is exactly what the commands are built from: globals merged in,
+        null keys dropped, every value stringified. A value that passes here
+        therefore also passes require_int() later.
+        """
+        for name, options in self._workloads.merged_options():
+            self._validate_workload_options(name, options)
+
+    @staticmethod
+    def _validate_workload_options(name: str, options: WorkloadType) -> None:
+        """Check one workload's fully merged options."""
+        for field in ("mode", "s3_bucket"):
+            if field not in options:
+                raise ValueError(f"workload '{name}' missing required key '{field}'")
+
+        if "iodepth" in options and "total_iodepth" in options:
+            raise ValueError(f"workload '{name}': 'iodepth' and 'total_iodepth' are mutually exclusive — set only one")
+
+        # total_iodepth and num_buckets drive the per-bucket split, so a
+        # zero or negative value would divide by zero or yield no commands;
+        # require them to be >= 1.
+        positive_fields = ("total_iodepth", "num_buckets")
+        for field in ("threads", "iodepth", "total_iodepth", "num_buckets"):
+            values = options.get(field)
+            if values is None:
+                continue
+            for value in (values if isinstance(values, list) else [values]):
+                parsed = require_int(f"workload '{name}': {field}", value)
+                if field in positive_fields and parsed < 1:
+                    raise ValueError(f"workload '{name}': {field} value {value!r} must be >= 1")
 
     # ------------------------------------------------------------------
     # Run loop
@@ -166,20 +195,29 @@ class Elbencho(Benchmark):
         self._workloads.set_benchmark_type("elbencho")
         self._workloads.set_executable(self.cmd_path)
 
+        # An uneven total_iodepth split gives a cell's commands different
+        # iodepth-* directories, so create every one of them up front (as the
+        # fio path does) rather than only the first command's.
+        for directory in self._workloads.get_output_directories():
+            self._remote.make_remote_dir(clients, directory)
+
         for output_directory, commands in self._workloads.command_groups():
             live_commands = [cmd for cmd in commands if cmd]
             if not live_commands:
                 continue
 
-            self._remote.make_remote_dir(
-                settings.getnodes("clients"),  # type: ignore[no-untyped-call]
-                output_directory,
-            )
             logger.info("Elbencho: running %d command(s) → %s", len(live_commands), output_directory)
-            MonitoringFactory.start(output_directory)
             for cmd in live_commands:
                 logger.debug("Elbencho cmd: %s", cmd)
-                self._remote.run_command(clients, cmd, continue_if_error=False)
-            MonitoringFactory.stop()
+
+            # Per-bucket commands must run at once to produce the aggregate load
+            # total_iodepth describes, so launch the whole cell concurrently.
+            MonitoringFactory.start(output_directory)
+            try:
+                self._remote.run_commands(clients, live_commands, continue_if_error=False)
+            finally:
+                # run_commands raises if any bucket's process fails; the
+                # collectors must still be stopped.
+                MonitoringFactory.stop()
 
         logger.info("Elbencho: all workloads complete.")
