@@ -228,9 +228,9 @@ class TestProcessTestRunFiles:
             result = RBDFIO(results_dir, "json_output")
         data = result.get()
 
-        assert float(_iodepth_entry(data)["iops"]) == pytest.approx(3000.0), (
-            "Both real volumes, and only those, must be summed"
-        )
+        assert float(_iodepth_entry(data)["iops"]) == pytest.approx(
+            3000.0
+        ), "Both real volumes, and only those, must be summed"
         # No public accessor exposes which files were kept; this pins that a skipped file is dropped from the list.
         # pylint: disable-next=protected-access
         assert sorted(result._files) == volumes, "The precondition file must be removed from the files to process"
@@ -373,151 +373,59 @@ class TestMergeResourceData:
         assert float(entry["cpu"]["fio"]) == pytest.approx(10.00)
 
     def test_previously_seen_source_absent_from_volume_warns_and_does_not_raise(
-        self, caplog: pytest.LogCaptureFixture
+        self, results_dir: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A shared source seen in earlier volumes but absent now must not abort post processing."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            result = self._make_rbdfio(tmpdir)
-            test_config = ("randread", "4096", "32", "1")
-            stored_data: InternalFormattedOutputType = {
-                "randread": {"1": {"4096": {"32": {"cpu": {"collectl": "40.00"}, "memory": {"collectl": "100.00"}}}}}
-            }
-            result._processed_data = stored_data
-            result._resource_volume_counts[test_config] = 1
-            result._resource_source_counts[(test_config, "collectl")] = 1
+        with caplog.at_level(logging.WARNING, logger="cbt.formatter"):
+            entry = _process_volumes_with_resources(
+                results_dir,
+                [
+                    [_resource("fio", "10.00"), _resource("collectl", "40.00", "100.00")],
+                    [_resource("fio", "15.00")],
+                ],
+            )
 
-            with caplog.at_level("WARNING", logger="cbt.formatter"):
-                merged = result._merge_resource_data(test_config, {"cpu": {"fio": "15.00"}, "memory": {"fio": "0.00"}})
+        assert entry["cpu"]["collectl"] == "40.00", "accumulated collectl cpu must be kept unchanged"
+        assert entry["memory"]["collectl"] == "100.00", "accumulated collectl memory must be kept unchanged"
+        assert any(
+            "collectl" in record.getMessage() and record.levelname == "WARNING" for record in caplog.records
+        ), "a warning naming the dropped source must be logged"
 
-            assert merged["cpu"]["collectl"] == "40.00", "accumulated collectl cpu must be kept unchanged"
-            assert merged["memory"]["collectl"] == "100.00", "accumulated collectl memory must be kept unchanged"
-            assert any(
-                "collectl" in record.getMessage() and record.levelname == "WARNING" for record in caplog.records
-            ), "a warning naming the dropped source must be logged"
-
-    def test_dropped_source_does_not_dilute_average_or_count(self) -> None:
+    def test_dropped_source_does_not_dilute_average_or_count(self, results_dir: Path) -> None:
         """A volume without collectl data must not change the collectl average or its source count."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            result = self._make_rbdfio(tmpdir)
-            test_config = ("randread", "4096", "32", "1")
-            stored_data: InternalFormattedOutputType = {
-                "randread": {
-                    "1": {
-                        "4096": {
-                            "32": {
-                                "cpu": {"fio": "10.00", "collectl": "40.00"},
-                                "memory": {"fio": "0.00", "collectl": "0.00"},
-                            }
-                        }
-                    }
-                }
-            }
-            result._processed_data = stored_data
-            result._resource_volume_counts[test_config] = 1
-            result._resource_source_counts[(test_config, "collectl")] = 1
+        entry = _process_volumes_with_resources(
+            results_dir,
+            [
+                [_resource("fio", "10.00"), _resource("collectl", "40.00")],
+                [_resource("fio", "15.00")],
+                [_resource("fio", "5.00"), _resource("collectl", "60.00")],
+            ],
+        )
 
-            merged = result._merge_resource_data(test_config, {"cpu": {"fio": "15.00"}, "memory": {"fio": "0.00"}})
+        assert float(entry["cpu"]["fio"]) == pytest.approx(30.00), "fio must still be summed"
+        assert float(entry["cpu"]["collectl"]) == pytest.approx(50.00), "the dropped volume must not dilute the average"
 
-            assert float(merged["cpu"]["fio"]) == pytest.approx(25.00), "fio must still be summed"
-            assert merged["cpu"]["collectl"] == "40.00"
-            assert result._resource_source_counts[(test_config, "collectl")] == 1
-
-    def test_dropped_source_across_volumes_converts_without_error(self) -> None:
+    def test_dropped_source_across_volumes_converts_without_error(self, results_dir: Path) -> None:
         """RBDFIO.get() must complete when a later volume has no collectl directory."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir)
-            volume_data = TestResourceAggregationIntegration()._make_volume_data()
-            for index in range(2):
-                volume_dir = path / f"vol{index}"
-                volume_dir.mkdir()
-                (volume_dir / f"json_output.{index}").write_text(json.dumps(volume_data))
+        entry = _process_volumes_with_resources(
+            results_dir,
+            [[_resource("fio", "5.00"), _resource("collectl", "40.00", "10.00")], [_resource("fio", "5.00")]],
+        )
 
-            collectl_resource = Mock()
-            collectl_resource.source = "collectl"
-            collectl_resource.get.return_value = {"source": "collectl", "cpu": "40.00", "memory": "10.00"}
-            fio_resource = Mock()
-            fio_resource.source = "fio"
-            fio_resource.get.return_value = {"source": "fio", "cpu": "5.00", "memory": "0.00"}
-
-            with patch(
-                "post_processing.run_results.run_result.get_all_resources",
-                side_effect=[[fio_resource, collectl_resource], [fio_resource]],
-            ):
-                data = RBDFIO(path, "json_output").get()
-
-            iodepth_entry = data["randread"]["1"]["4096"]["32"]
-            assert isinstance(iodepth_entry, dict)
-            cpu_entry = iodepth_entry["cpu"]
-            assert isinstance(cpu_entry, dict)
-            assert float(cpu_entry["collectl"]) == pytest.approx(40.00)
-            assert float(cpu_entry["fio"]) == pytest.approx(10.00)
+        assert float(entry["cpu"]["collectl"]) == pytest.approx(40.00)
+        assert float(entry["cpu"]["fio"]) == pytest.approx(10.00)
 
 
 class TestResourceAggregationIntegration:
     """Integration tests confirming CPU is correctly aggregated across multiple volumes."""
 
-    def _make_volume_data(self, sys_cpu: float = 5.0, usr_cpu: float = 10.0) -> dict[str, Any]:
-        return {
-            "global options": {
-                "bs": "4096",
-                "rw": "randread",
-                "iodepth": "32",
-                "numjobs": "1",
-                "runtime": "60",
-            },
-            "jobs": [
-                {
-                    "read": {
-                        "io_bytes": 1000000000,
-                        "bw_bytes": 16666666,
-                        "iops": 4000.0,
-                        "total_ios": 244140,
-                        "clat_ns": {"mean": 8000000.0, "stddev": 500000.0},
-                    },
-                    "write": {
-                        "io_bytes": 0,
-                        "bw_bytes": 0,
-                        "iops": 0.0,
-                        "total_ios": 0,
-                        "clat_ns": {"mean": 0.0, "stddev": 0.0},
-                    },
-                    "sys_cpu": sys_cpu,
-                    "usr_cpu": usr_cpu,
-                }
-            ],
-        }
-
-    def test_fio_cpu_summed_across_three_volumes(self) -> None:
-        """FIO CPU from three identical volumes should appear as 3x the per-volume normalised value."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir)
-            sys_cpu, usr_cpu = 5.5, 10.2
-            cpu_count = 4
-            per_volume_cpu = (sys_cpu + usr_cpu) / cpu_count  # normalised per-volume value
-
-            for i in range(3):
-                (path / f"json_output.{i}").write_text(
-                    json.dumps(self._make_volume_data(sys_cpu=sys_cpu, usr_cpu=usr_cpu))
-                )
-
-            with patch("post_processing.run_results.resources.fio_resource.os.cpu_count", return_value=cpu_count):
-                result = RBDFIO(path, "json_output")
-                data = result.get()
-            iodepth_entry = data["randread"]["1"]["4096"]["32"]
-            assert isinstance(iodepth_entry, dict)
-            cpu_entry = iodepth_entry["cpu"]
-            assert isinstance(cpu_entry, dict)
-
-            fio_cpu = float(cpu_entry["fio"])
-            assert fio_cpu == pytest.approx(per_volume_cpu * 3, rel=0.01)
-
-    def test_single_volume_fio_cpu_unchanged(self) -> None:
-        """Single-volume result should have exactly the per-volume normalised FIO CPU value."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir)
-            sys_cpu, usr_cpu = 5.5, 10.2
-            cpu_count = 4
-            per_volume_cpu = (sys_cpu + usr_cpu) / cpu_count
+    @pytest.mark.parametrize("volumes", [1, 3])
+    def test_fio_cpu_is_the_normalised_per_volume_value_times_the_volume_count(
+        self, results_dir: Path, volumes: int
+    ) -> None:
+        """FIO CPU from identical volumes should appear as volumes x the per-volume normalised value."""
+        sys_cpu, usr_cpu, cpu_count = 5.5, 10.2, 4
+        per_volume_cpu = (sys_cpu + usr_cpu) / cpu_count
 
         for index in range(volumes):
             _write_fio_file(results_dir / f"json_output.{index}", sys_cpu=sys_cpu, usr_cpu=usr_cpu)
