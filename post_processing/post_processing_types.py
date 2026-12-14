@@ -80,6 +80,8 @@ class DirectoryGroup(NamedTuple):
     primary: Path
     result_peers: list[Path]
     monitoring_peers: list[Path]
+
+
 class TopSnapshot(NamedTuple):
     """
     The per-thread values parsed from a single top snapshot of a single PID.
@@ -87,12 +89,14 @@ class TopSnapshot(NamedTuple):
 
     cpu_samples: list[float]  # %CPU of every thread row in the snapshot
     mem_samples: list[float]  # RES of every thread row in the snapshot
-    timestamp: str # Timestamp for the snapshot
+    timestamp: str  # Timestamp for the snapshot
+
 
 class TopTimeSeriesDataPoint(TypedDict):
     """
     Represents thread-aggregated metrics from top at a specific timestamp
     """
+
     timestamp: str
     cpu_percent: float
     res_kib: float
