@@ -133,6 +133,15 @@ cbt/
 │   ├── dev/coding-guidelines.md    # ← read before writing any code (see AGENTS.md)
 │   ├── workloads/elbencho-s3.md    # Elbencho S3 feature doc
 │   ├── ForcePrefill.md             # force_prefill option (override use_existing_volumes / prefill: False)
+│   ├── plans/                      # working plans for planned/in-progress work (index: plans/README.md)
+│   │   ├── README.md               # plan index, status and dependencies
+│   │   ├── BenchmarkModernisationPlan.md  # coordinating plan: FIO + client_endpoints + RemoteExecutor (pdsh and OpenSSH backends)
+│   │   ├── FioConsolidationPlan.md        # one Fio benchmark class and one fio command builder
+│   │   ├── ClientEndpointsPlan.md         # typed client_endpoints as the FIO target layer
+│   │   ├── RemoteExecutorPlan.md          # one remote/local executor interface, pdsh and OpenSSH backends
+│   │   ├── MultiNodePostProcessingPlan.md # multi-node post-processing
+│   │   ├── UnitTestReviewPlan.md          # unit test suite remediation
+│   │   └── FioCliGoldenTestsPlan.md       # golden tests for the generated FIO CLI flags
 │   └── *.md                        # design/release/integration docs
 │
 └── .agents/

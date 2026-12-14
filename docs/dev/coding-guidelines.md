@@ -116,8 +116,8 @@ pytest -c pyproject.toml tests/                       # full test suite
 - **Validate and convert numeric inputs defensively** — wrap `int(...)` conversions in
   try/except and raise a clear `ValueError` naming the offending key.
 - **Fail pre-flight on non-zero remote status** — Reuse the `RemoteExecutor` error-checking path
-  (`run_command_with_error_checking` / `continue_if_error=False`); don't rely on a bare
-  `communicate()`.
+  (`run_command_with_error_checking` / `continue_if_error=False` today; `CommandSpec(..., check=True)` once
+  [RE1](../plans/RemoteExecutorPlan.md) lands); don't rely on a bare `communicate()`.
 
 ## Testing
 
