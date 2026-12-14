@@ -36,6 +36,9 @@ DATA_FILE_EXTENSION_WITH_DOT: str = f".{DATA_FILE_EXTENSION}"
 
 # Common conversion factors
 KB_CONVERSION_FACTOR: int = 1024
+BYTES_TO_MB_DIVISOR: int = KB_CONVERSION_FACTOR**2  # Using 1024 for MiB
+BYTES_TO_GB_DIVISOR: int = KB_CONVERSION_FACTOR**3  # Using 1024 for GiB
+NANOSECONDS_TO_MS_DIVISOR: int = 1_000_000
 
 # Regex patterns for stripping confidential data
 _IPV4_PATTERN: Pattern[str] = re.compile(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b")
@@ -366,6 +369,15 @@ def find_common_data_file_names(
     return sorted(set.intersection(*file_names_per_archive))
 
 
+def float_percent_difference(baseline: float, candidate: float) -> float:
+    """
+    Return the unrounded fractional change from baseline to candidate.
+
+    Raises ZeroDivisionError if baseline is zero.
+    """
+    return (candidate - baseline) / baseline
+
+
 def calculate_percent_difference_to_baseline(baseline: str, comparison: str) -> str:
     """
     Compare a value to a baseline and calculate the percentage difference
@@ -375,10 +387,10 @@ def calculate_percent_difference_to_baseline(baseline: str, comparison: str) -> 
     baseline_value: float = float(baseline.split(" ")[0])
     comparison_value: float = float(comparison.split(" ")[0])
 
-    percentage_difference: float = (comparison_value - baseline_value) / baseline_value
+    percentage_difference: float = float_percent_difference(baseline_value, comparison_value)
 
     # format the value as a percentage, to 0 decimal places
-    return f"{percentage_difference:.0%}"  #
+    return f"{percentage_difference:.0%}"
 
 
 def get_date_time_string() -> str:
