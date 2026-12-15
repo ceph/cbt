@@ -10,8 +10,8 @@ from logging import Logger, getLogger
 from pathlib import Path
 from typing import Any, Optional
 
-from post_processing.common import file_is_empty, get_blocksize
-from post_processing.post_processing_types import IoDetailsType, JobsDataType, TimeSeriesFormatType
+from post_processing.common import file_is_empty
+from post_processing.post_processing_types import IoDetailsType, TimeSeriesFormatType
 
 log: Logger = getLogger("cbt.formatter")
 
@@ -29,10 +29,10 @@ class BenchmarkResult(ABC):  # pylint: disable=too-many-instance-attributes
         if not self._data:
             raise ValueError(f"File {file_path} is empty")
 
-        self._number_of_jobs: str = ""  # Will be set by subclass in _get_global_options
-        self._global_options: dict[str, str] = self._get_global_options(self._data["global options"])
-        self._iodepth = self._get_iodepth(f"{self._data['global options']['iodepth']}")
-        self._io_details: IoDetailsType = self._get_io_details(self._data["jobs"])
+        self._number_of_jobs: str = ""  # Will be set by subclass in _parse_global_options
+        self._global_options: dict[str, str] = self._parse_global_options()
+        self._iodepth: str = self._parse_iodepth()
+        self._io_details: IoDetailsType = self._parse_io_details()
 
         self._has_been_parsed: bool = False
         self._source: str = self.source
@@ -48,45 +48,36 @@ class BenchmarkResult(ABC):  # pylint: disable=too-many-instance-attributes
         """
 
     @abstractmethod
-    def _get_global_options(self, fio_global_options: dict[str, str]) -> dict[str, str]:
+    def _parse_global_options(self) -> dict[str, str]:
         """
-        read the data from the 'global options' section of the fio output
-        """
-
-    @abstractmethod
-    def _get_io_details(self, all_jobs: JobsDataType) -> IoDetailsType:
-        """
-        Get all the required details for the total I/O submitted by the benchmark tool
+        Read the run options from self._data, setting self._number_of_jobs
         """
 
     @abstractmethod
-    def _get_iodepth(self, iodepth_value: str) -> str:
+    def _parse_iodepth(self) -> str:
         """
-        Checks to see if the iodepth encoded in the logfile name matches
-        the iodepth in the output file. If it does, return the iodepth
-        from the file, otherwise return the iodepth parsed from the
-        log file path
+        Read the iodepth for this run from self._data and the result file path
+        """
+
+    @abstractmethod
+    def _parse_io_details(self) -> IoDetailsType:
+        """
+        Read the total I/O submitted by the benchmark tool from self._data
         """
 
     @property
+    @abstractmethod
     def blocksize(self) -> str:
         """
         Return the blocksize for this benchmark run.
         """
-        return get_blocksize(f"{self._data['global options']['bs']}")
 
     @property
+    @abstractmethod
     def operation(self) -> str:
         """
         Return the operation type for this benchmark run.
         """
-        operation: str = f"{self._data['global options']['rw']}"
-        if self._global_options.get("percentage_reads", None):
-            operation = (
-                f"{self._global_options['percentage_reads']}_{self._global_options['percentage_writes']}_{operation}"
-            )
-
-        return operation
 
     @property
     def global_options(self) -> dict[str, str]:

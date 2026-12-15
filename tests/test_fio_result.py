@@ -47,7 +47,7 @@ class TestFIO(unittest.TestCase):
             ],
         }
 
-        with open(self.test_file, "w") as f:
+        with open(self.test_file, "w", encoding="utf-8") as f:
             json.dump(self.test_data, f)
 
     def tearDown(self) -> None:
@@ -86,13 +86,47 @@ class TestFIO(unittest.TestCase):
         }
 
         test_file_mix = Path(self.temp_dir) / "fio_mix.json"
-        with open(test_file_mix, "w") as f:
+        with open(test_file_mix, "w", encoding="utf-8") as f:
             json.dump(data_with_mix, f)
 
         fio = FIO(test_file_mix)
 
         self.assertEqual(fio.global_options["percentage_reads"], "70")
         self.assertEqual(fio.global_options["percentage_writes"], "30")
+
+    def test_blocksize_property(self) -> None:
+        """Test blocksize comes from the fio global options"""
+        fio = FIO(self.test_file)
+
+        self.assertEqual(fio.blocksize, "4", "blocksize should be parsed from 'bs'")
+
+    def test_operation_property_simple(self) -> None:
+        """Test operation is the fio 'rw' option"""
+        fio = FIO(self.test_file)
+
+        self.assertEqual(fio.operation, "randread")
+
+    def test_operation_property_with_percentages(self) -> None:
+        """Test operation is prefixed with the read/write mix"""
+        data_with_mix: dict[str, Any] = {
+            "global options": {
+                "bs": "4K",
+                "rw": "randrw",
+                "iodepth": "4",
+                "numjobs": "2",
+                "runtime": "60",
+                "rwmixread": "70",
+                "rwmixwrite": "30",
+            },
+            "jobs": self.test_data["jobs"],
+        }
+        test_file_mix = Path(self.temp_dir) / "fio_mix.json"
+        with open(test_file_mix, "w", encoding="utf-8") as f:
+            json.dump(data_with_mix, f)
+
+        fio = FIO(test_file_mix)
+
+        self.assertEqual(fio.operation, "70_30_randrw", "operation should include the rwmix percentages")
 
     def test_get_io_details(self) -> None:
         """Test extracting IO details"""
@@ -121,7 +155,7 @@ class TestFIO(unittest.TestCase):
         test_file = Path(self.temp_dir) / "total_iodepth-8" / "fio_output.json"
         test_file.parent.mkdir(parents=True)
 
-        with open(test_file, "w") as f:
+        with open(test_file, "w", encoding="utf-8") as f:
             json.dump(self.test_data, f)
 
         fio = FIO(test_file)
@@ -134,7 +168,7 @@ class TestFIO(unittest.TestCase):
         test_file = Path(self.temp_dir) / "iodepth-016" / "numjobs-001" / "output.0"
         test_file.parent.mkdir(parents=True)
 
-        with open(test_file, "w") as f:
+        with open(test_file, "w", encoding="utf-8") as f:
             json.dump(self.test_data, f)
 
         fio = FIO(test_file)
@@ -147,7 +181,7 @@ class TestFIO(unittest.TestCase):
         test_file = Path(self.temp_dir) / "total_iodepth-256" / "iodepth-000032" / "output.0"
         test_file.parent.mkdir(parents=True)
 
-        with open(test_file, "w") as f:
+        with open(test_file, "w", encoding="utf-8") as f:
             json.dump(self.test_data, f)
 
         self.assertEqual(FIO(test_file).iodepth, "256")
@@ -157,7 +191,7 @@ class TestFIO(unittest.TestCase):
         test_file = Path(self.temp_dir) / "my_iodepth_tests" / "iodepth-016" / "numjobs-001" / "output.0"
         test_file.parent.mkdir(parents=True)
 
-        with open(test_file, "w") as f:
+        with open(test_file, "w", encoding="utf-8") as f:
             json.dump(self.test_data, f)
 
         fio = FIO(test_file)
@@ -169,7 +203,7 @@ class TestFIO(unittest.TestCase):
         test_file = Path(self.temp_dir) / "my_iodepth_tests" / "numjobs-001" / "output.0"
         test_file.parent.mkdir(parents=True)
 
-        with open(test_file, "w") as f:
+        with open(test_file, "w", encoding="utf-8") as f:
             json.dump(self.test_data, f)
 
         self.assertEqual(FIO(test_file).iodepth, "4")

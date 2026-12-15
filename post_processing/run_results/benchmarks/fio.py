@@ -39,6 +39,29 @@ class FIO(BenchmarkResult):
     def source(self) -> str:
         return "fio"
 
+    @property
+    def blocksize(self) -> str:
+        return get_blocksize(f"{self._data['global options']['bs']}")
+
+    @property
+    def operation(self) -> str:
+        operation: str = f"{self._data['global options']['rw']}"
+        if self._global_options.get("percentage_reads", None):
+            operation = (
+                f"{self._global_options['percentage_reads']}_{self._global_options['percentage_writes']}_{operation}"
+            )
+
+        return operation
+
+    def _parse_global_options(self) -> dict[str, str]:
+        return self._get_global_options(self._data["global options"])
+
+    def _parse_iodepth(self) -> str:
+        return self._get_iodepth(f"{self._data['global options']['iodepth']}")
+
+    def _parse_io_details(self) -> IoDetailsType:
+        return self._get_io_details(self._data["jobs"])
+
     def _get_global_options(self, fio_global_options: dict[str, str]) -> dict[str, str]:
         """
         read the data from the 'global options' section of the fio output

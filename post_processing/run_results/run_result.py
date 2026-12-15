@@ -4,12 +4,19 @@ common data format that can be plotted
 """
 
 import json
+import re
 from abc import ABC, abstractmethod
 from logging import Logger, getLogger
 from pathlib import Path
 from typing import Optional, Union, cast
 
-from post_processing.common import file_is_empty, file_is_precondition, find_iodepth_directory
+from post_processing.common import (
+    file_is_empty,
+    file_is_precondition,
+    find_iodepth_directory,
+    sum_mean_values,
+    sum_standard_deviation_values,
+)
 from post_processing.post_processing_types import (
     InternalBlocksizeDataType,
     InternalFormattedOutputType,
@@ -49,19 +56,86 @@ class RunResult(ABC):  # pylint: disable=too-many-instance-attributes
         # counted in the denominator and do not dilute the running average.
         self._resource_source_counts: dict[tuple[tuple[str, str, str, str], str], int] = {}
 
-    @abstractmethod
     def _find_files_for_testrun(self, file_name_root: str) -> list[Path]:
         """
-        Find the relevant output files for this type of benchmark run
+        Find all result files for a particular test run matching the file name pattern.
 
-        These will be specific to a benchmark type or data type
+        Args:
+            file_name_root: The base filename to search for (e.g., "json_output")
+
+        Returns:
+            List of Path objects for files matching the pattern <file_name_root>.<digit>
         """
+        # We need to use a list here as we can possibly iterate over the file
+        # list multiple times, and a Generator object only allows iterating
+        # once
+        return [
+            path
+            for path in self._path.glob(pattern=f"**/{file_name_root}.*")
+            if re.search(rf"{file_name_root}.\d+$", f"{path}")
+        ]
 
-    @abstractmethod
     def _sum_io_details(self, existing_values: Union[str, IodepthDataType], new_values: IoDetailsType) -> IoDetailsType:
         """
-        sum the existing_values with new_values and return the result
+        Aggregate IO statistics from multiple volumes by summing values and computing
+        weighted averages for latency and standard deviation.
+
+        Args:
+            existing_values: Previously aggregated IO statistics
+            new_values: New IO statistics to add to the aggregate
+
+        Returns:
+            Combined IO statistics with properly weighted latency and standard deviation
         """
+        assert isinstance(existing_values, dict)
+        combined_data: IoDetailsType = {}
+
+        for value in ["io_bytes", "iops", "bandwidth_bytes"]:
+            combined_data[value] = f"{float(str(existing_values[value])) + float(str(new_values[value]))}"
+
+        existing_total_ios = int(str(existing_values["total_ios"]))
+        new_total_ios = int(str(new_values["total_ios"]))
+        total_ios = existing_total_ios + new_total_ios
+        combined_data["total_ios"] = f"{total_ios}"
+
+        if total_ios == 0:
+            combined_data["latency"] = "0.0"
+            combined_data["std_deviation"] = "0.0"
+            return combined_data
+
+        existing_lat = float(str(existing_values["latency"]))
+        new_lat = float(str(new_values["latency"]))
+        existing_std = float(str(existing_values["std_deviation"]))
+        new_std = float(str(new_values["std_deviation"]))
+
+        if existing_total_ios == 0:
+            combined_data["latency"] = f"{new_lat}"
+            combined_data["std_deviation"] = f"{new_std}"
+            return combined_data
+
+        if new_total_ios == 0:
+            combined_data["latency"] = f"{existing_lat}"
+            combined_data["std_deviation"] = f"{existing_std}"
+            return combined_data
+
+        combined_latency = sum_mean_values(
+            [existing_lat, new_lat],
+            num_ops=[existing_total_ios, new_total_ios],
+            total_ios=total_ios,
+        )
+
+        combined_std_dev = sum_standard_deviation_values(
+            [existing_std, new_std],
+            [existing_total_ios, new_total_ios],
+            [existing_lat, new_lat],
+            total_ios,
+            combined_latency,
+        )
+
+        combined_data["latency"] = f"{combined_latency}"
+        combined_data["std_deviation"] = f"{combined_std_dev}"
+
+        return combined_data
 
     @property
     @abstractmethod
@@ -87,6 +161,14 @@ class RunResult(ABC):  # pylint: disable=too-many-instance-attributes
         Returns:
             BenchmarkResult subclass instance for parsing this benchmark type
         """
+
+    def _create_benchmark_results(self, file_path: Path) -> list[BenchmarkResult]:
+        """
+        Return one BenchmarkResult per operation recorded in file_path.
+
+        Override for tools that record several operations in one output file.
+        """
+        return [self._create_benchmark_result(file_path)]
 
     @abstractmethod
     def _create_resource_result(self, file_path: Path) -> ResourceResult:
@@ -617,44 +699,14 @@ class RunResult(ABC):  # pylint: disable=too-many-instance-attributes
             KeyError: If required data fields are missing from results
         """
         try:
-            # Use factory method for benchmark result
-            io: BenchmarkResult = self._create_benchmark_result(file_path)
+            benchmark_results: list[BenchmarkResult] = self._create_benchmark_results(file_path)
 
             # Get ALL available resource sources using factory
-            resources: list[ResourceResult] = get_all_resources(file_path)
-
-            test_config = self._extract_test_configuration(io)
-
-            # Merge IO details with existing data if present
-            io_details = self._merge_io_details(test_config, io.io_details)
-
-            # Collect resource data from all sources then merge with any
-            # previously accumulated data for the same test configuration
+            resources: list[ResourceResult] = get_all_resources(file_path, self._create_resource_result)
             new_resource_data = self._collect_multi_source_resources(resources)
-            resource_data = self._merge_resource_data(test_config, new_resource_data)
 
-            # Build complete test result data structure
-            numjobs_details = self._build_test_result_data(test_config, io_details, io.global_options, resource_data)
-
-            # Update internal processed data
-            self._update_processed_data(test_config, numjobs_details)
-
-            # Increment the per-configuration volume counter (all sources).
-            self._resource_volume_counts[test_config] = self._resource_volume_counts.get(test_config, 0) + 1
-
-            # Increment the per-(config, source) counter only for shared-directory
-            # sources present in THIS volume (judged on the raw, pre-merge data), so
-            # that volumes whose monitoring directory is absent are not counted in
-            # the averaging denominator.
-            missing_sources = self._find_missing_shared_sources(new_resource_data)
-            present_sources = set(new_resource_data.get("cpu", {})) | set(new_resource_data.get("memory", {}))
-            for source in present_sources - self._SUMMED_RESOURCE_SOURCES - missing_sources:
-                key = (test_config, source)
-                self._resource_source_counts[key] = self._resource_source_counts.get(key, 0) + 1
-
-            # Process time-series data if requested
-            if self._include_timeseries:
-                self._process_timeseries_data(test_config, io)
+            for io in benchmark_results:
+                self._convert_benchmark_result(io, new_resource_data)
 
         except (ValueError, KeyError) as e:
             log.error("Failed to convert file %s: %s", file_path, e)
@@ -662,3 +714,42 @@ class RunResult(ABC):  # pylint: disable=too-many-instance-attributes
         except Exception as e:
             log.exception("Unexpected error converting file %s: %s", file_path, e)
             raise
+
+    def _convert_benchmark_result(self, io: BenchmarkResult, new_resource_data: dict[str, dict[str, str]]) -> None:
+        """
+        Merge one parsed benchmark result and its resource data into the common intermediate format.
+
+        Args:
+            io: Parsed benchmark result for one operation
+            new_resource_data: Resource data collected from the result's file
+        """
+        test_config = self._extract_test_configuration(io)
+
+        # Merge IO details with existing data if present
+        io_details = self._merge_io_details(test_config, io.io_details)
+
+        # Merge with any previously accumulated resource data for the same test configuration
+        resource_data = self._merge_resource_data(test_config, new_resource_data)
+
+        # Build complete test result data structure
+        numjobs_details = self._build_test_result_data(test_config, io_details, io.global_options, resource_data)
+
+        # Update internal processed data
+        self._update_processed_data(test_config, numjobs_details)
+
+        # Increment the per-configuration volume counter (all sources).
+        self._resource_volume_counts[test_config] = self._resource_volume_counts.get(test_config, 0) + 1
+
+        # Increment the per-(config, source) counter only for shared-directory
+        # sources present in THIS volume (judged on the raw, pre-merge data), so
+        # that volumes whose monitoring directory is absent are not counted in
+        # the averaging denominator.
+        missing_sources = self._find_missing_shared_sources(new_resource_data)
+        present_sources = set(new_resource_data.get("cpu", {})) | set(new_resource_data.get("memory", {}))
+        for source in present_sources - self._SUMMED_RESOURCE_SOURCES - missing_sources:
+            key = (test_config, source)
+            self._resource_source_counts[key] = self._resource_source_counts.get(key, 0) + 1
+
+        # Process time-series data if requested
+        if self._include_timeseries:
+            self._process_timeseries_data(test_config, io)

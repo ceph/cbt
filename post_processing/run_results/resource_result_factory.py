@@ -8,6 +8,7 @@ benchmark output file.
 
 from logging import Logger, getLogger
 from pathlib import Path
+from typing import Callable
 
 from post_processing.run_results.resource_result import ResourceResult
 from post_processing.run_results.resources.collectl_resource import CollectlResource
@@ -17,16 +18,19 @@ from post_processing.run_results.resources.top_resource import TopResource
 log: Logger = getLogger("cbt.formatter")
 
 
-def get_all_resources(file_path: Path) -> list[ResourceResult]:
+def get_all_resources(
+    file_path: Path, create_embedded_resource: Callable[[Path], ResourceResult] = FIOResource
+) -> list[ResourceResult]:
     """
     Discover and instantiate all available resource parsers for a benchmark file.
 
     This function attempts to create resource parsers for all available monitoring
-    sources. It will try FIO (embedded in benchmark output) and Collectl (separate
-    monitoring files) if available.
+    sources. It will try the resource data embedded in the benchmark output and
+    Collectl/top (separate monitoring files) if available.
 
     Args:
         file_path: Path to the benchmark output file (e.g., json_output.0)
+        create_embedded_resource: Parser for the resource data in the benchmark output itself
 
     Returns:
         List of ResourceResult instances for all available sources.
@@ -34,13 +38,12 @@ def get_all_resources(file_path: Path) -> list[ResourceResult]:
     """
     resources: list[ResourceResult] = []
 
-    # Always try FIO resource (embedded in benchmark output)
     try:
-        fio_resource = FIOResource(file_path)
-        resources.append(fio_resource)
-        log.debug("Added FIO resource for %s", file_path)
+        embedded_resource = create_embedded_resource(file_path)
+        resources.append(embedded_resource)
+        log.debug("Added %s resource for %s", embedded_resource.source, file_path)
     except Exception as e:
-        log.warning("Could not create FIO resource for %s: %s", file_path, e)
+        log.warning("Could not create embedded resource for %s: %s", file_path, e)
 
     # Check for collectl data
     collectl_dir = file_path.parent / "collectl"
