@@ -123,7 +123,7 @@ To benchmark aggregate throughput across multiple S3 buckets while bounding over
 - When `total_iodepth < num_buckets`, active buckets are capped to `total_iodepth` so each bucket gets at least depth 1. The number of buckets that actually run — not `num_buckets` — is what decides the naming below, so a cap down to one bucket produces a plain single-bucket run.
 - Each parallel per-bucket process targets its own suffixed bucket (`<s3_bucket>-<index>`), e.g. `cbt-benchmark-0`, `cbt-benchmark-1`. A run that ends up with a single bucket uses `<s3_bucket>` unsuffixed.
 - Targets are namespaced per client using the client's FQDN (`s3://<bucket>/$(hostname -f)`), ensuring concurrent clients do not overwrite each other's keys.
-- Results for multi-bucket runs are written to distinct per-target result files (`result-0.csv`, `result-1.csv`, etc.) within the run directory to prevent file overwrites. A single-bucket run writes `result.csv`.
+- Each per-bucket process writes its own result files, suffixed with its bucket index (`json_output.0`, `json_output.1`, …), so parallel processes do not overwrite each other. A single-bucket run writes `json_output.0`.
 - `total_iodepth` and `num_buckets` must be integers `>= 1`; a non-integer, `0` or a negative value is rejected at startup rather than failing part-way through a run.
 - These rules apply to values set at the benchmark's top level as well as inside a workload, because a workload inherits every top-level key it does not set for itself. A top-level `iodepth` therefore clashes with a workload's `total_iodepth` in exactly the same way.
 - A key written with no value (`total_iodepth:`) counts as not set at all — see [Options written with no value](../Workloads.md#options-written-with-no-value).
@@ -157,14 +157,14 @@ PYTHONPATH=/cbt python3 cbt.py --archive /tmp/cbt-results example/wip-elbencho/e
 CBT will:
 
 1. Verify the elbencho binary is executable on all client nodes via parallel SSH
-2. Expand each workload's list-valued params (`blocksize`, `threads`, `iodepth`) into the cartesian product of run cells through the shared Workloads pipeline. `blocksize` sets the multipart part size, `threads` sets the number of independent S3 client workers, and `iodepth` sets the number of concurrent async HTTP requests per thread.
+2. Expand each workload's list-valued params (`mode`, `blocksize`, `threads`, `iodepth`, `total_iodepth`) into the cartesian product of run cells through the shared Workloads pipeline. `blocksize` sets the multipart part size, `threads` sets the number of independent S3 client workers, and `iodepth` sets the number of concurrent async HTTP requests per thread.
 3. Fan out one elbencho process per client node via parallel SSH for each run cell
 4. Sync results back to the archive directory via `scp -r` when complete
 
 The expected log output for each run cell looks like:
 
 ```
-INFO  - Elbencho: running 1 command(s) → /tmp/cbt/00000000/Elbencho/write_131072/threads-004/iodepth-004
+INFO  - Elbencho: running 1 command(s) → /tmp/cbt/00000000/Elbencho/osd_ra-00000000/write_small/elbencho/mode-write/blocksize-131072/numjobs-004/iodepth-000004
 DEBUG - ssh [client1] exit=0
 DEBUG - ssh [client1] stdout: OPERATION   RESULT TYPE  ...
 =========== ================    ==========   =========
@@ -184,38 +184,64 @@ INFO  - Elbencho: all workloads complete.
 With 2 blocksizes × 2 thread values × 2 iodepth values × 2 workloads (write + read), this
 configuration produces **16 run cells**.
 
+Only the options listed in step 2 may be lists, because each run cell needs its own result directory. CBT rejects
+at startup a list for any other option, such as `size`, `num_objects` or `duration`, whether it is set in a workload
+or at the top level. It also rejects a `mode` list in which two modes run the same phase, such as `write` and
+`readwrite`, because post-processing would add their results together. Use a separate workload for each value instead.
+
 ## Expected result files
 
-Each run cell produces a result file. Single-bucket runs write `result.csv`, while multi-bucket runs write per-target `result-<index>.csv` files. When `total_iodepth` is used, the `total_iodepth-<N>` directory segment is inserted between `threads-<NNN>` and `iodepth-<NNN>` so post-processing can recover the aggregate depth:
+Results follow the same workloads layout as fio, so CBT's post-processing can read them. Each client's results
+are copied into the archive as `<workload>.<client>`. Below that, each run cell has its own directory:
+`elbencho/mode-<mode>/blocksize-<bytes>/numjobs-<threads>/[total_iodepth-<N>/]iodepth-<NNNNNN>`. The `total_iodepth-<N>`
+segment appears only when `total_iodepth` is used, so post-processing can recover the aggregate depth.
+
+Each run cell writes two files per bucket process, suffixed with the bucket index:
+
+- `json_output.<N>`: elbencho's `--jsonfile` results, read by post-processing
+- `result.<N>.txt`: elbencho's human-readable `--resfile` results
 
 ```
-/tmp/cbt-results/<hostname>/tmp/cbt/00000000/Elbencho/
-  write_4096/threads-001/iodepth-001/result.csv
-  write_4096/threads-001/iodepth-004/result.csv
+/tmp/cbt-results/results/00000000/id-<hash>/
+  write_small.client1/elbencho/mode-write/blocksize-5242880/numjobs-001/iodepth-000001/json_output.0
+  write_small.client1/elbencho/mode-write/blocksize-5242880/numjobs-001/iodepth-000001/result.0.txt
+  write_small.client1/elbencho/mode-write/blocksize-5242880/numjobs-001/iodepth-000004/json_output.0
   ...
-  write_5242880/threads-004/total_iodepth-8/iodepth-002/result-0.csv
-  write_5242880/threads-004/total_iodepth-8/iodepth-002/result-1.csv
+  write_multi_bucket.client1/elbencho/mode-write/blocksize-5242880/numjobs-004/total_iodepth-8/iodepth-000002/json_output.0
+  write_multi_bucket.client1/elbencho/mode-write/blocksize-5242880/numjobs-004/total_iodepth-8/iodepth-000002/json_output.1
   ...
-  write_131072/threads-004/iodepth-004/result.csv
-  read_4096/threads-001/iodepth-001/result.csv
-  ...
-  read_131072/threads-004/iodepth-004/result.csv
+  read_small.client1/elbencho/mode-read/blocksize-16777216/numjobs-004/iodepth-000004/json_output.0
 ```
 
-A populated `result.csv` for the highest-load write cell (`128k`, 4 threads, iodepth 4)
-looks like:
+CBT always passes `--lat --lathisto`, so the results include latency and its histogram. Elbencho appends one
+JSON object per line, one for each phase it runs. A write workload with `mkdirs: True` therefore writes a
+`MKBUCKETS` line followed by a `WRITE` line. Elbencho writes every value as a string. Here is a `WRITE` line,
+formatted for readability and with the histogram shortened:
 
+```json
+{
+  "phase_type": "WRITE",
+  "phase_id": "1",
+  "iso_start_date": "2026-12-15T10:01:02+0000",
+  "config": {
+    "path_type": "bucket", "paths": "1", "hosts": "0", "threads": "4",
+    "file_size": "5368709120", "block_size": "5242880", "io_depth": "4", "version": "3.0-..."
+  },
+  "first_done": { "elapsed_time_ms": "29871", "iops": "61", "bytes/s": "319815680", "cpu%": "12" },
+  "last_done": {
+    "elapsed_time_ms": "30140",
+    "entries/s": "0", "iops": "60", "bytes/s": "316669952",
+    "entries": "4", "bytes": "9546235904",
+    "cpu%": "12",
+    "latency": {
+      "IO": {
+        "min_us": "51200", "avg_us": "265000", "max_us": "910000",
+        "histogram": { "buckets": [ { "range": "262144-266240us", "count": "18" } ] }
+      }
+    }
+  }
+}
 ```
-ISO DATE: 2026-08-12T16:27:22+0100
-COMMAND LINE: "/usr/local/bin/elbencho" "--write" "--threads" "4" "--block" "128k" ...
 
-OPERATION   RESULT TYPE         FIRST DONE   LAST DONE
-=========== ================    ==========   =========
-WRITE       Elapsed time     :     30.140s     30.196s
-            IOPS             :         291         291
-            Throughput MiB/s :          36          36
-            Total MiB        :        1101        1101
-```
-
-> **Note**: `result.csv` is elbencho's native CSV result format. Parsing and plotting these
-> files into CBT's standard report pipeline is the work of Stories 4 and 5.
+Post-processing CBT archives into the common format is described in
+[Post-processing elbencho results](#post-processing-elbencho-results).

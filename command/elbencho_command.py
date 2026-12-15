@@ -32,6 +32,16 @@ class ElbenchoCommand(Command):
 
     _MODES_NO_BLOCKSIZE: ClassVar[set[str]] = {"stat", "list"}
 
+    # Each run cell needs its own result file, so only these options may be swept.
+    OUTPUT_PATH_OPTIONS: ClassVar[frozenset[str]] = frozenset(
+        {"mode", "blocksize", "threads", "iodepth", "total_iodepth"}
+    )
+
+    @classmethod
+    def mode_flags(cls, mode: str) -> list[str]:
+        """Return the elbencho flags for mode, or none if it is unknown."""
+        return cls._MODE_FLAGS.get(mode, [])
+
     @classmethod
     def mode_is_supported(cls, mode: str) -> bool:
         """Return True if mode is currently supported (stat/list are not yet)."""
@@ -48,12 +58,6 @@ class ElbenchoCommand(Command):
         if options.get("total_iodepth") is None:
             return 1
         return require_int("num_buckets", options.get("num_buckets", 1))
-
-    @staticmethod
-    def workload_output_directory(base_run_directory: str, workload_name: str) -> str:
-        """Elbencho builds its own output path (mode/blocksize-bytes/threads/
-        iodepth) from the base run directory, with no workload-name segment."""
-        return base_run_directory
 
     @staticmethod
     def parse_blocksize_to_bytes(blocksize: str) -> int:
@@ -129,23 +133,24 @@ class ElbenchoCommand(Command):
         return CliOptions(options)
 
     def _generate_output_directory_path(self) -> str:
-        # {base}/elbencho/{mode}_{blocksize_bytes}/threads-{NNN}/[total_iodepth-{N}/]iodepth-{NNN}
+        # {workload}/elbencho/mode-{mode}/blocksize-{bytes}/numjobs-{NNN}/[total_iodepth-{N}/]iodepth-{NNNNNN},
+        # mirroring the fio workloads layout. Unlike fio, a workload may sweep modes and blocksizes.
         options = self._options
-        mode = str(options["mode"])
         blocksize = str(options["blocksize"])
         threads = require_int("threads", options["threads"])
         iodepth = require_int("iodepth", options["iodepth"])
         path_parts: list[str] = [
             self._workload_output_directory,
             self.benchmark,
-            f"{mode}_{self.parse_blocksize_to_bytes(blocksize)}",
-            f"threads-{threads:03d}",
+            f"mode-{options['mode']}",
+            f"blocksize-{self.parse_blocksize_to_bytes(blocksize)}",
+            f"numjobs-{threads:03d}",
         ]
         # The post-processor recovers the aggregate depth from this segment, so
-        # it must sit between threads- and iodepth- when total_iodepth is in use.
+        # it must sit between numjobs- and iodepth- when total_iodepth is in use.
         if options["total_iodepth"] is not None:
             path_parts.append(f"total_iodepth-{options['total_iodepth']}")
-        path_parts.append(f"iodepth-{iodepth:03d}")
+        path_parts.append(f"iodepth-{iodepth:06d}")
         return os.path.join(*path_parts)
 
     def _is_multi_bucket(self) -> bool:
@@ -168,14 +173,13 @@ class ElbenchoCommand(Command):
             return base_bucket
         return f"{base_bucket}-{require_int('target_number', self._options['target_number'])}"
 
-    def _result_filename(self) -> str:
-        """Per-target result file. The parallel per-bucket processes in one run
-        cell share an output directory, so each must write a distinct result
-        file (mirrors fio's output.{target}); a single result.csv would let them
-        overwrite each other. Single-bucket runs keep the plain name."""
-        if not self._is_multi_bucket():
-            return "result.csv"
-        return f"result-{require_int('target_number', self._options['target_number'])}.csv"
+    def _result_file_path(self, file_name: str) -> str:
+        return os.path.join(self._generate_output_directory_path(), file_name)
+
+    def _target_number(self) -> int:
+        """Suffixes the result files: the parallel per-bucket processes in one
+        run cell share an output directory (mirrors fio's output.{target})."""
+        return require_int("target_number", self._options["target_number"])
 
     @property
     def benchmark(self) -> str:
@@ -231,10 +235,10 @@ class ElbenchoCommand(Command):
             }
         )
         cmd_parts += ["--s3region", str(options["s3_region"])]
-        cmd_parts += [
-            "--resfile",
-            os.path.join(self._generate_output_directory_path(), self._result_filename()),
-        ]
+        # Post-processing reads latency and its spread from the json result.
+        cmd_parts += ["--lat", "--lathisto"]
+        cmd_parts += ["--resfile", self._result_file_path(f"result.{self._target_number()}.txt")]
+        cmd_parts += ["--jsonfile", self._result_file_path(f"json_output.{self._target_number()}")]
 
         if options.get("mkdirs") == "true":
             cmd_parts += ["--mkdirs"]

@@ -11,6 +11,7 @@ import yaml
 
 import settings
 from command.command import require_int
+from command.elbencho_command import ElbenchoCommand
 from monitoring.monitoring_factory import MonitoringFactory
 from remote.async_ssh import AsyncSSHExecutor
 from remote.remote_executor import RemoteExecutor
@@ -128,7 +129,7 @@ class Elbencho(Benchmark):
 
         self._run_workloads()
 
-        self._remote.sync_files(
+        self._remote.sync_files_in_workloads_layout(
             settings.getnodes("clients"),  # type: ignore[no-untyped-call]
             self.run_dir,
             self.archive_dir,
@@ -168,6 +169,22 @@ class Elbencho(Benchmark):
         for field in ("mode", "s3_bucket"):
             if field not in options:
                 raise ValueError(f"workload '{name}' missing required key '{field}'")
+
+        for field, values in options.items():
+            if isinstance(values, list) and field not in ElbenchoCommand.OUTPUT_PATH_OPTIONS:
+                raise ValueError(
+                    f"workload '{name}': '{field}' cannot be a list, because its run cells would share a result file"
+                )
+
+        modes = options["mode"]
+        if isinstance(modes, list):
+            mode_flags = [flag for mode in modes for flag in ElbenchoCommand.mode_flags(mode)]
+            repeated_flags = sorted({flag for flag in mode_flags if mode_flags.count(flag) > 1})
+            if repeated_flags:
+                raise ValueError(
+                    f"workload '{name}': more than one of modes {modes} passes {', '.join(repeated_flags)}, "
+                    "so post-processing would add their results together; put them in separate workloads"
+                )
 
         if "iodepth" in options and "total_iodepth" in options:
             raise ValueError(f"workload '{name}': 'iodepth' and 'total_iodepth' are mutually exclusive — set only one")

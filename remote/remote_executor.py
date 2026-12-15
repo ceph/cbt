@@ -38,6 +38,10 @@ class RemoteExecutor(ABC):
     def sync_files(self, nodes: str, remote_dir: str, local_dir: str) -> None:
         """Pull remote_dir from nodes into local_dir."""
 
+    @abstractmethod
+    def sync_files_in_workloads_layout(self, nodes: str, remote_dir: str, local_dir: str) -> None:
+        """Pull remote_dir from nodes as <local_dir>/<child>.<host>, the rpdcp layout post-processing reads."""
+
     # ------------------------------------------------------------------
     # Concrete helpers built on run_commands(); transport-agnostic, so
     # every subclass inherits the same implementation.

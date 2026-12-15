@@ -440,7 +440,7 @@ class TestNullOptionsAreDropped(unittest.TestCase):
         self.assertEqual(1, len(groups), "expected a single run cell")
         output_directory, commands = groups[0]
         self.assertNotIn("total_iodepth", output_directory, "a null total_iodepth must not add a path segment")
-        self.assertIn("iodepth-008", output_directory)
+        self.assertIn("iodepth-000008", output_directory)
         self.assertEqual(1, len(commands), "a null total_iodepth must not fan out into buckets")
         self.assertIn("--iodepth 8", commands[0])
 
