@@ -10,10 +10,22 @@ from logging import Logger, getLogger
 from pathlib import Path
 from typing import Any, Optional
 
-from post_processing.common import file_is_empty
+from post_processing.common import file_is_empty, get_iodepth_from_path
 from post_processing.post_processing_types import IoDetailsType, TimeSeriesFormatType
 
 log: Logger = getLogger("cbt.formatter")
+
+
+def zero_io_details() -> IoDetailsType:
+    """IO details for a run that completed no IO operations"""
+    return {
+        "io_bytes": "0",
+        "bandwidth_bytes": "0",
+        "iops": "0.0",
+        "latency": "0.0",
+        "std_deviation": "0.0",
+        "total_ios": "0",
+    }
 
 
 class BenchmarkResult(ABC):  # pylint: disable=too-many-instance-attributes
@@ -128,6 +140,21 @@ class BenchmarkResult(ABC):  # pylint: disable=too-many-instance-attributes
         Returns:
             TimeSeriesFormatType with time-indexed metrics, or None if not supported
         """
+
+    def _get_iodepth(self, iodepth_value: str) -> str:
+        log.debug("Getting iodepth from %s and %s", iodepth_value, self._resource_file_path)
+        iodepth: int = int(iodepth_value)
+
+        # The log file path is of the format:
+        #  /tmp/cbt/00000000/LibrbdFio/randwrite_1048576/iodepth-001/numjobs-001/output.0
+        # or, for the new workloads:
+        #  <workload>/numjobs-001/total_iodepth-256/iodepth-000032/output.0
+        logfile_iodepth: int = int(get_iodepth_from_path(self._resource_file_path) or 0)
+
+        iodepth = max(iodepth, logfile_iodepth)
+
+        log.debug("iodepth value is %s", iodepth)
+        return str(iodepth)
 
     def _read_results_from_file(self) -> dict[str, Any]:
         """

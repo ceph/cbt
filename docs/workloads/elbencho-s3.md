@@ -245,3 +245,87 @@ formatted for readability and with the histogram shortened:
 
 Post-processing CBT archives into the common format is described in
 [Post-processing elbencho results](#post-processing-elbencho-results).
+
+## Post-processing elbencho results
+
+CBT does not format elbencho results while the benchmark runs. Run the formatter on the archive afterwards, as for
+fio:
+
+```bash
+PYTHONPATH=/cbt python3 tools/fio_common_output_wrapper.py --archive /tmp/cbt-results
+```
+
+The formatter finds every `json_output.<N>` file and recognizes elbencho results from the `elbencho` directory
+inside each `<workload>.<client>` directory. For each workload it writes one file per blocksize, thread count and
+operation to `<workload>.<client>/visualisation/<blocksize>_<threads>_<operation>.json`. The operation is `write`
+or `read`. A `readwrite` workload writes both files. Lines for other phases, such as `MKBUCKETS`, are skipped.
+The formatter rejects a `json_output.<N>` file that holds two phases of the same type, because they ran one after
+another and adding them together would overstate the results.
+
+Each file holds one entry per iodepth. When a workload uses `total_iodepth`, the entry is keyed by `total_iodepth`
+and the results of the parallel bucket processes are added together. The values come from elbencho's `last_done`
+results:
+
+| Common format field | elbencho source |
+|---|---|
+| `iops` | `iops` |
+| `bandwidth_bytes` | `bytes/s` |
+| `io_bytes` | `bytes` |
+| `latency` | `latency.IO.avg_us`, in nanoseconds |
+| `std_deviation` | estimated from the latency histogram, using the middle of each range, in nanoseconds |
+| `total_ios` | sum of the latency histogram counts |
+| `runtime_seconds` | `elapsed_time_ms` |
+| `number_of_jobs` | `config.threads` |
+| `cpu.elbencho` | `cpu%`, weighted by phase duration for a `readwrite` workload |
+
+For example, the `write_small` workload from the [test plan](#test-plan-yaml) at `blocksize: 5m` and `threads: 4`
+produces `write_small.client1/visualisation/5242880_4_write.json`:
+
+```json
+{
+    "1": {
+        "bandwidth_bytes": "89128960",
+        "blocksize": "5242880",
+        "cpu": {"elbencho": "6.00"},
+        "io_bytes": "2684354560",
+        "iops": "17.0",
+        "latency": "235000000.0",
+        "memory": {"elbencho": "0.00"},
+        "number_of_jobs": "4",
+        "runtime_seconds": "30.12",
+        "std_deviation": "37738359.59544333",
+        "total_ios": "512"
+    },
+    "4": {
+        "bandwidth_bytes": "314572800",
+        "blocksize": "5242880",
+        "cpu": {"elbencho": "12.00"},
+        "io_bytes": "9437184000",
+        "iops": "60.0",
+        "latency": "265000000.0",
+        "memory": {"elbencho": "0.00"},
+        "number_of_jobs": "4",
+        "runtime_seconds": "30.14",
+        "std_deviation": "32262723.286186226",
+        "total_ios": "1800"
+    },
+    "benchmark": "elbencho",
+    "latency_at_max_bandwidth": "265.0",
+    "latency_at_max_iops": "265.0",
+    "maximum_bandwidth": "314572800.0",
+    "maximum_cpu_usage": "12.0",
+    "maximum_iops": "60.0",
+    "maximum_memory_usage": "0",
+    "number_of_jobs": "4"
+}
+```
+
+The formatter stops if a `WRITE` or `READ` line is missing a field it needs, or if a file has no `WRITE` or `READ`
+line. The error names the field and the file. A phase that completed no IO gives all-zero results.
+
+Limitations:
+
+- Results from each client stay separate: `write_small.client1` and `write_small.client2` each get their own
+  `visualisation` directory.
+- elbencho results have no time-series data, so the time-series formatter skips them.
+- elbencho reads `cpu%` for the whole host, so the values from parallel bucket processes are averaged, not added.

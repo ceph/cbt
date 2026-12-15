@@ -94,6 +94,7 @@ cbt/
 │   │   ├── common_output_formatter.py
 │   │   └── time_series_output_formatter.py
 │   ├── parsers/
+│   │   ├── elbencho_json_parser.py   # reads the phases of an elbencho --jsonfile
 │   │   ├── fio_log_parser.py
 │   │   ├── fio_time_series_parser.py
 │   │   └── timestamp_aligner.py
@@ -106,11 +107,13 @@ cbt/
 │   └── run_results/
 │       ├── run_result.py
 │       ├── run_result_factory.py
+│       ├── elbencho_s3.py          # elbencho workload results → common format
 │       ├── benchmark_result.py
 │       ├── resource_result.py
 │       ├── resource_result_factory.py
 │       ├── benchmarks/fio.py
-│       └── resources/              # collectl_resource, fio_resource, top_resource
+│       ├── benchmarks/elbencho.py
+│       └── resources/              # collectl_resource, elbencho_resource, fio_resource, top_resource
 │
 ├── tests/                          # pytest suite — mirrors src layout
 │   ├── test_bm_<name>.py           # benchmark unit tests (one per benchmark)
@@ -118,6 +121,7 @@ cbt/
 │   ├── test_bm_force_prefill.py    # force_prefill option across librbdfio / fio / hsbench
 │   ├── test_fio_command.py         # FioCommand option handling (via RbdFioCommand)
 │   ├── test_elbencho_command.py
+│   ├── test_elbencho_results.py    # elbencho results → common format, end to end
 │   ├── test_workload.py
 │   ├── test_workloads.py
 │   ├── test_async_ssh.py
