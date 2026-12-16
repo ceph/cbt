@@ -42,8 +42,7 @@ Aggregation steps (Irix mode):
 4. **Divide by** ``os.cpu_count()`` to normalise to the range 0-100 %
    (100 % = all cores on the host fully busy).
 
-Memory: ``%MEM`` is a system-relative percentage regardless of Irix/Solaris
-mode, so it is simply averaged across all threads, snapshots, and files.
+Memory: ``RES`` (resident set size)  is converted to KiB and averaged across all threads, snapshots, and files. It is independent of Irix/Solaris mode
 """
 
 import os
@@ -51,6 +50,7 @@ from logging import Logger, getLogger
 from pathlib import Path
 from typing import Any
 
+from post_processing.post_processing_types import TopSnapshot
 from post_processing.run_results.resource_result import ResourceResult
 
 log: Logger = getLogger("cbt.formatter")
@@ -71,7 +71,7 @@ class TopResource(ResourceResult):
     CPU is normalised to 0-100 % of total system capacity.  See the module
     docstring for the full aggregation algorithm and the Irix mode assumption.
 
-    Memory is averaged across all threads, snapshots, and files.
+    Memory is converted to KiB and averaged across all threads, snapshots, and files.
 
     Args:
         file_path: Path to the benchmark output file (e.g., ``json_output.0``)
@@ -150,7 +150,7 @@ class TopResource(ResourceResult):
         Memory: averaged across all thread rows, all snapshots, all files.
 
         Returns:
-            Tuple of (normalised_cpu_percent, average_memory_percent)
+            Tuple of (normalised_cpu_percent, average_memory_KiB)
         """
         top_files = [f for f in self._resource_file_path.iterdir() if f.is_file()]
 
@@ -178,16 +178,14 @@ class TopResource(ResourceResult):
 
     def _parse_top_file(self, file_path: Path) -> tuple[list[float], list[float]]:
         """
-        Parse a single top batch-mode output file.
+        Parse a single top batch-mode output file into run-wide flat lists.
 
-        top -b produces multiple snapshots concatenated in one file.  Each
-        snapshot has a column-header line starting with "PID", followed by one
-        data row per thread.  We locate the %CPU and %MEM columns from the
-        header and extract values from every subsequent data row until the next
-        snapshot boundary (a line beginning with 'top').
+        Thin wrapper around _parse_top_file_snapshots() that sums the thread
+        %CPU values within each snapshot and discards the per-snapshot grouping
+        of the memory values.
 
-        Returns a list of **per-snapshot CPU totals** (sum of all thread %CPU
-        values within that snapshot) and a flat list of all %MEM values seen.
+        Returns a list of per-snapshot CPU totals (sum of all thread %CPU
+        values within that snapshot) and a flat list of all RES values seen.
 
         Args:
             file_path: Path to a single top output file
@@ -195,10 +193,36 @@ class TopResource(ResourceResult):
         Returns:
             Tuple of (per_snapshot_cpu_total_list, flat_mem_sample_list)
         """
-        snapshot_cpu_totals: list[float] = []
-        all_mem: list[float] = []
+        snapshots: list[TopSnapshot] = self._parse_top_file_snapshots(file_path)
+        snapshot_cpu_totals: list[float] = [sum(snapshot.cpu_samples) for snapshot in snapshots]
+        all_mem: list[float] = [mem for snapshot in snapshots for mem in snapshot.mem_samples]
 
-        current_snapshot_cpu: float = 0.0
+        return snapshot_cpu_totals, all_mem
+
+    def _parse_top_file_snapshots(self, file_path: Path) -> list[TopSnapshot]:
+        """
+        Parse a single top batch-mode output file, keeping each snapshot separate.
+
+        top -b produces multiple snapshots concatenated in one file.  Each
+        snapshot has a column-header line starting with "PID", followed by one
+        data row per thread.  We locate the %CPU and RES columns from the
+        header and extract values from every subsequent data row until the next
+        snapshot boundary (a line beginning with 'top').
+
+        Returns one TopSnapshot per snapshot, holding the %CPU and the RES (in
+        KiB) of every thread row in that snapshot.
+
+        Args:
+            file_path: Path to a single top output file
+
+        Returns:
+            List of TopSnapshot, one per snapshot, in file order
+        """
+        snapshots: list[TopSnapshot] = []
+
+        current_cpu_samples: list[float] = []
+        current_mem_samples: list[float] = []
+        current_timestamp: str = ""
         in_process_block: bool = False
         has_rows_in_snapshot: bool = False
         cpu_col: int = -1
@@ -209,20 +233,31 @@ class TopResource(ResourceResult):
 
         for line in lines:
             stripped = line.strip()
+            if stripped.startswith("top -"):
+                if has_rows_in_snapshot:
+                    snapshots.append(TopSnapshot(current_cpu_samples, current_mem_samples, current_timestamp))
+                    current_cpu_samples = []
+                    current_mem_samples = []
+                    has_rows_in_snapshot = False
+                parts = stripped.split()
+                current_timestamp = parts[2] if len(parts) > 2 else ""
+                in_process_block = False
+                continue
 
             # Column-header line anchors the column positions for this snapshot.
             # Commit any in-progress snapshot total first.
             if stripped.startswith("PID"):
                 if has_rows_in_snapshot:
-                    snapshot_cpu_totals.append(current_snapshot_cpu)
-                    current_snapshot_cpu = 0.0
+                    snapshots.append(TopSnapshot(current_cpu_samples, current_mem_samples, current_timestamp))
+                    current_cpu_samples = []
+                    current_mem_samples = []
                     has_rows_in_snapshot = False
                 headers = stripped.split()
                 try:
                     cpu_col = headers.index("%CPU")
-                    mem_col = headers.index("%MEM")
+                    mem_col = headers.index("RES")
                 except ValueError:
-                    log.warning("Could not find %%CPU/%%MEM columns in header: %s", stripped)
+                    log.warning("Could not find %%CPU/RES columns in header: %s", stripped)
                     in_process_block = False
                     continue
                 in_process_block = True
@@ -244,14 +279,34 @@ class TopResource(ResourceResult):
                 continue
 
             try:
-                current_snapshot_cpu += float(parts[cpu_col])
-                all_mem.append(float(parts[mem_col]))
+                cpu = float(parts[cpu_col])
+                mem = float(self._res_to_kib(parts[mem_col]))
+                current_cpu_samples.append(cpu)
+                current_mem_samples.append(mem)
                 has_rows_in_snapshot = True
             except ValueError:
                 log.debug("Skipping unparseable line in %s: %s", file_path.name, stripped)
 
         # Commit the final snapshot if the file didn't end with a boundary line
         if has_rows_in_snapshot:
-            snapshot_cpu_totals.append(current_snapshot_cpu)
+            snapshots.append(TopSnapshot(current_cpu_samples, current_mem_samples, current_timestamp))
 
-        return snapshot_cpu_totals, all_mem
+        return snapshots
+
+    @staticmethod
+    def _res_to_kib(res_val: str) -> float:
+        """
+        Standardize every single RES value into KiB
+
+        Args:
+            res_val: The RES column text
+
+        Returns:
+            The value in KiB
+        """
+        if res_val[-1].isdigit():
+            return float(res_val)
+        value = float(res_val[:-1])
+        unit = res_val[-1]
+        multipliers = {"m": 1024, "g": 1024**2, "t": 1024**3, "p": 1024**4, "e": 1024**5}
+        return value * multipliers[unit]

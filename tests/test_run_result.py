@@ -879,7 +879,7 @@ class TestResourceAggregationIntegration:
             # Top CPU is averaged across 3 volume passes (remains 7.50)
             assert float(cpu_data["top"]) == pytest.approx(7.50, rel=0.01)
             # Top memory is averaged across 3 volume passes (remains 0.70)
-            assert float(memory_data["top"]) == pytest.approx(0.70, rel=0.01)
+            assert float(memory_data["top"]) == pytest.approx(239616.0, rel=0.01)
 
     def test_shared_source_zero_as_missing_behaviour(self) -> None:
         """
