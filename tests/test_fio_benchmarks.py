@@ -540,14 +540,26 @@ class TestFIOGetLogAvgMsec:
         assert timeseries["timeseries"][0]["iops"] == 4500
         assert "log_avg_msec" not in caplog.text, "A missing log_avg_msec must not produce a warning"
 
+    def test_log_avg_msec_of_zero_is_the_same_as_not_setting_it(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """0 is fio's default and means every I/O is logged, so it is not kept and does not warn."""
+        with caplog.at_level(logging.WARNING, logger="cbt.formatter"):
+            timeseries = _get_timeseries(tmp_path, _SAMPLES_100MS_APART, log_avg_msec="0")
+
+        assert "log_avg_msec" not in FIO(tmp_path / "output.0").global_options
+        assert timeseries["metadata"]["log_avg_msec"] == 1000
+        assert len(timeseries["timeseries"]) == 1
+        assert timeseries["timeseries"][0]["iops"] == 4500
+        assert "Invalid log_avg_msec" not in caplog.text, "A log_avg_msec of 0 must not produce a warning"
+
     @pytest.mark.parametrize(
         "value, warning",
         [
             ("-100", "Invalid log_avg_msec value -100 (must be positive), using default 1000"),
-            ("0", "Invalid log_avg_msec value 0 (must be positive), using default 1000"),
             ("invalid", "Cannot convert log_avg_msec 'invalid' to int"),
         ],
-        ids=["negative", "zero", "not_a_number"],
+        ids=["negative", "not_a_number"],
     )
     def test_invalid_log_avg_msec_falls_back_to_the_default_and_warns(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, value: str, warning: str
@@ -579,9 +591,12 @@ class TestFIOLatencyPercentilesWithAveragedLogs:
             assert point["p95_latency_ms"] == 0.0
             assert point["p99_latency_ms"] == 0.0
 
-    def test_percentiles_are_reported_when_log_avg_msec_was_not_set(self, tmp_path: Path) -> None:
-        """Without log_avg_msec fio logs every I/O, so the percentiles are real and are kept."""
-        timeseries = _get_timeseries(tmp_path, _SAMPLES_100MS_APART)
+    @pytest.mark.parametrize("options", [{}, {"log_avg_msec": "0"}], ids=["not_set", "zero"])
+    def test_percentiles_are_reported_when_log_avg_msec_was_not_set_or_is_zero(
+        self, tmp_path: Path, options: dict[str, str]
+    ) -> None:
+        """Without log_avg_msec, or with the default of 0, fio logs every I/O, so the percentiles are real."""
+        timeseries = _get_timeseries(tmp_path, _SAMPLES_100MS_APART, **options)
 
         assert len(timeseries["timeseries"]) == 1
         point = timeseries["timeseries"][0]
