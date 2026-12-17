@@ -14,6 +14,14 @@ from pandas.core.frame import DataFrame
 
 log: Logger = getLogger("cbt.parser")
 
+# fio may write a log sample slightly before the averaging interval has fully elapsed
+# (LOG_MSEC_SLACK in fio's stat.c is 1ms, or 2ms on Windows). Use the larger value so a
+# sample logged at 299ms is placed in the 300ms window rather than the 200ms one.
+# A sample cannot be distinguished from a volume whose logging simply started a couple of
+# ms before a window boundary; that ambiguity already exists with floor binning and is
+# far less harmful than doubling one window and leaving a gap in the next.
+FIO_LOG_MSEC_SLACK: int = 2
+
 
 class TimestampAligner:
     """
@@ -37,8 +45,22 @@ class TimestampAligner:
         Args:
             window_size_sec: Size of time windows in seconds (default: 1000ms = 1s)
         """
+        self._window_size_ms = window_size_ms
         self._window_size_sec = window_size_ms / 1000.0
         log.debug("Initialized TimestampAligner with window size %dms", window_size_ms)
+
+    def _window_start_sec(self, timestamp_sec: "pd.Series[float]") -> "pd.Series[float]":
+        """
+        Return the start of the time window, in seconds, that each timestamp falls into.
+
+        The binning is done on whole milliseconds. Floor division on float seconds gets
+        boundaries wrong, e.g. 0.3 // 0.1 is 2.0, which would merge adjacent samples.
+
+        fio can write a sample up to FIO_LOG_MSEC_SLACK ms early, so that slack is added before
+        rounding down: with a 100ms window, 299ms belongs to the 300ms window, not the 200ms one.
+        """
+        timestamp_ms = (timestamp_sec * 1000).round().astype("int64")
+        return ((timestamp_ms + FIO_LOG_MSEC_SLACK) // self._window_size_ms * self._window_size_ms) / 1000.0
 
     def align_and_aggregate(
         self,
@@ -81,8 +103,8 @@ class TimestampAligner:
         combined = pd.concat(valid_dfs, ignore_index=True)
         log.debug("Combined %d dataframes into %d total samples", len(valid_dfs), len(combined))
 
-        # Create time windows using vectorized floor division
-        combined["time_window"] = (combined["timestamp_sec"] // self._window_size_sec) * self._window_size_sec
+        # Create time windows from integer milliseconds
+        combined["time_window"] = self._window_start_sec(combined["timestamp_sec"])
 
         # Aggregate by time window and count samples in single operation
         grouped = combined.groupby("time_window")
@@ -128,8 +150,8 @@ class TimestampAligner:
         # Combine all dataframes
         combined = pd.concat(valid_dfs, ignore_index=True)
 
-        # Create time windows using vectorized floor division (consistent with align_and_aggregate)
-        combined["time_window"] = (combined["timestamp_sec"] // self._window_size_sec) * self._window_size_sec
+        # Create time windows from integer milliseconds (consistent with align_and_aggregate)
+        combined["time_window"] = self._window_start_sec(combined["timestamp_sec"])
 
         # Calculate percentiles per window
         quantiles = [p / 100.0 for p in percentiles]
