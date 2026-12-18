@@ -97,7 +97,7 @@ class TopTimeSeriesDataPoint(TypedDict):
     Represents thread-aggregated metrics from top at a specific timestamp
     """
 
-    timestamp: str
+    timestamp_sec: float  # Seconds elapsed from the FIO start (negative if before it)
     cpu_percent: float
     res_kib: float
 
