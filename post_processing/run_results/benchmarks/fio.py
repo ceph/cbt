@@ -271,6 +271,32 @@ class FIO(BenchmarkResult):
             )
             return default_value
 
+    # TODO: move to a generic method on BenchmarkResult that every I/O exerciser implements
+    def _get_job_start_ms(self) -> int:
+        """
+        Get the start time of the run from the per-job 'job_start' field of the fio output.
+
+        If there are several jobs, the earliest job_start is returned.
+
+        Returns:
+            The earliest job_start across all jobs, in milliseconds since the epoch
+
+        Raises:
+            ValueError: If any job is missing 'job_start' or it is not an integer
+        """
+        job_starts: list[int] = []
+
+        for job_entry in self._data["jobs"]:
+            job_start = job_entry.get("job_start")
+            if not isinstance(job_start, int):
+                raise ValueError(
+                    f"Missing or invalid 'job_start' in {self._resource_file_path}: "
+                    f"expected int, got {type(job_start).__name__}"
+                )
+            job_starts.append(job_start)
+
+        return min(job_starts)
+
     def _validate_log_directory(self, log_directory: Path, base_name: str) -> bool:
         """
         Validate that the log directory exists and is accessible.
