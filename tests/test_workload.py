@@ -287,7 +287,7 @@ class TestWorkload(unittest.TestCase):
         param_sets = list(workload.get_commands_list())
         self.assertEqual(1, len(param_sets), "expected a single run cell")
         output_dir, commands = param_sets[0]
-        self.assertIn("total_iodepth-16/iodepth-004", output_dir)
+        self.assertIn("total_iodepth-16/iodepth-000004", output_dir)
         self.assertEqual(4, len(commands), "expected one command per bucket")
         for i, cmd in enumerate(commands):
             self.assertIn(f"s3://cbt-benchmark-{i}", cmd)
@@ -338,7 +338,7 @@ class TestWorkload(unittest.TestCase):
             commands[0].endswith("s3://cbt-benchmark/$(hostname -f)"),
             f"a lone process must use the base bucket, got: {commands[0]}",
         )
-        self.assertIn("/result.csv", commands[0], "a lone process must not write a suffixed result file")
+        self.assertIn("/json_output.0 ", commands[0], "a lone process writes the first target's result file")
 
 
 if __name__ == "__main__":

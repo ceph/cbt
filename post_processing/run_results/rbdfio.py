@@ -3,15 +3,11 @@ The base class that reads a results file and converts it into the
 common data format that can be plotted
 """
 
-import re
 from logging import Logger, getLogger
 from pathlib import Path
-from typing import Literal, Union, cast
+from typing import Literal, cast
 
-from post_processing.common import sum_mean_values, sum_standard_deviation_values
 from post_processing.post_processing_types import (
-    IodepthDataType,
-    IoDetailsType,
     TimeSeriesDataPoint,
     TimeSeriesFormatType,
 )
@@ -35,87 +31,6 @@ class RBDFIO(RunResult):
     @property
     def type(self) -> str:
         return "rbdfio"
-
-    def _find_files_for_testrun(self, file_name_root: str) -> list[Path]:
-        """
-        Find all result files for a particular test run matching the file name pattern.
-
-        Args:
-            file_name_root: The base filename to search for (e.g., "json_output")
-
-        Returns:
-            List of Path objects for files matching the pattern <file_name_root>.<digit>
-        """
-        # We need to use a list here as we can possibly iterate over the file
-        # list multiple times, and a Generator object only allows iterating
-        # once
-        return [
-            path
-            for path in self._path.glob(pattern=f"**/{file_name_root}.*")
-            if re.search(rf"{file_name_root}.\d+$", f"{path}")
-        ]
-
-    def _sum_io_details(self, existing_values: Union[str, IodepthDataType], new_values: IoDetailsType) -> IoDetailsType:
-        """
-        Aggregate IO statistics from multiple volumes by summing values and computing
-        weighted averages for latency and standard deviation.
-
-        Args:
-            existing_values: Previously aggregated IO statistics
-            new_values: New IO statistics to add to the aggregate
-
-        Returns:
-            Combined IO statistics with properly weighted latency and standard deviation
-        """
-        assert isinstance(existing_values, dict)
-        combined_data: IoDetailsType = {}
-
-        for value in ["io_bytes", "iops", "bandwidth_bytes"]:
-            combined_data[value] = f"{float(str(existing_values[value])) + float(str(new_values[value]))}"
-
-        existing_total_ios = int(str(existing_values["total_ios"]))
-        new_total_ios = int(str(new_values["total_ios"]))
-        total_ios = existing_total_ios + new_total_ios
-        combined_data["total_ios"] = f"{total_ios}"
-
-        if total_ios == 0:
-            combined_data["latency"] = "0.0"
-            combined_data["std_deviation"] = "0.0"
-            return combined_data
-
-        existing_lat = float(str(existing_values["latency"]))
-        new_lat = float(str(new_values["latency"]))
-        existing_std = float(str(existing_values["std_deviation"]))
-        new_std = float(str(new_values["std_deviation"]))
-
-        if existing_total_ios == 0:
-            combined_data["latency"] = f"{new_lat}"
-            combined_data["std_deviation"] = f"{new_std}"
-            return combined_data
-
-        if new_total_ios == 0:
-            combined_data["latency"] = f"{existing_lat}"
-            combined_data["std_deviation"] = f"{existing_std}"
-            return combined_data
-
-        combined_latency = sum_mean_values(
-            [existing_lat, new_lat],
-            num_ops=[existing_total_ios, new_total_ios],
-            total_ios=total_ios,
-        )
-
-        combined_std_dev = sum_standard_deviation_values(
-            [existing_std, new_std],
-            [existing_total_ios, new_total_ios],
-            [existing_lat, new_lat],
-            total_ios,
-            combined_latency,
-        )
-
-        combined_data["latency"] = f"{combined_latency}"
-        combined_data["std_deviation"] = f"{combined_std_dev}"
-
-        return combined_data
 
     def _merge_timeseries_data(  # pylint: disable=too-many-locals,too-many-statements
         self,

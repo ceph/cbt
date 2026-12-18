@@ -8,6 +8,7 @@ to use based on the directory name, which should contain the benchmark type iden
 from logging import Logger, getLogger
 from pathlib import Path
 
+from post_processing.run_results.elbencho_s3 import ElbenchoS3
 from post_processing.run_results.rbdfio import RBDFIO
 from post_processing.run_results.run_result import RunResult
 
@@ -15,12 +16,12 @@ log: Logger = getLogger("cbt.formatter")
 
 
 # Map benchmark types to their RunResult classes
-# Currently only RBDFIO is implemented, but this can be extended
 BENCHMARK_TYPE_MAP: dict[str, type[RunResult]] = {
     "rbdfio": RBDFIO,
     "librbdfio": RBDFIO,  # LibrbdFio uses same result format as RbdFio
     "kvmrbdfio": RBDFIO,  # KvmRbdFio uses same result format as RbdFio
     "rawfio": RBDFIO,  # RawFio uses same result format as RbdFio
+    "elbencho": ElbenchoS3,
     # Add more mappings as new RunResult subclasses are implemented
     # 'radosbench': RadosBench,
     # 'cosbench': CosBench,

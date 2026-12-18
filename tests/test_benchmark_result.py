@@ -19,21 +19,29 @@ from post_processing.run_results.benchmark_result import BenchmarkResult
 
 
 class ConcreteBenchmarkResult(BenchmarkResult):
-    """Concrete implementation of BenchmarkResult for testing"""
+    """Concrete implementation of BenchmarkResult for a non-fio output layout"""
 
     @property
     def source(self) -> str:
         return "test_benchmark"
 
-    def _get_global_options(self, fio_global_options: dict[str, str]) -> dict[str, str]:
-        self._number_of_jobs = fio_global_options.get("numjobs", "1")
+    @property
+    def blocksize(self) -> str:
+        return f"{self._data['config']['block_size']}"
+
+    @property
+    def operation(self) -> str:
+        return f"{self._data['config']['operation']}"
+
+    def _parse_global_options(self) -> dict[str, str]:
+        self._number_of_jobs = f"{self._data['config']['threads']}"
         return {"test_option": "test_value", "number_of_jobs": self._number_of_jobs}
 
-    def _get_io_details(self, all_jobs: list[dict[str, Any]]) -> dict[str, str]:
-        return {"test_io": "test_value"}
+    def _parse_iodepth(self) -> str:
+        return f"{self._data['config']['io_depth']}"
 
-    def _get_iodepth(self, iodepth_value: str) -> str:
-        return iodepth_value
+    def _parse_io_details(self) -> dict[str, str]:
+        return {"test_io": f"{self._data['results']['iops']}"}
 
     def get_timeseries_data(self) -> Optional[TimeSeriesFormatType]:
         """Test implementation returns None (no time-series support)"""
@@ -48,23 +56,12 @@ class TestBenchmarkResult(unittest.TestCase):
         self.temp_dir = tempfile.mkdtemp()
         self.test_file = Path(self.temp_dir) / "test_output.json"
 
-        # Create test FIO output data
         self.test_data: dict[str, Any] = {
-            "global options": {"bs": "4096", "rw": "read", "iodepth": "1", "numjobs": "1", "runtime": "60"},
-            "jobs": [
-                {
-                    "read": {
-                        "io_bytes": 1000000,
-                        "bw_bytes": 16666,
-                        "iops": 4.0,
-                        "total_ios": 244,
-                        "clat_ns": {"mean": 5000000.0, "stddev": 500000.0},
-                    }
-                }
-            ],
+            "config": {"block_size": "4096", "operation": "read", "io_depth": "1", "threads": "1"},
+            "results": {"iops": "4.0"},
         }
 
-        with open(self.test_file, "w") as f:
+        with open(self.test_file, "w", encoding="utf-8") as f:
             json.dump(self.test_data, f)
 
     def tearDown(self) -> None:
@@ -75,54 +72,14 @@ class TestBenchmarkResult(unittest.TestCase):
         """Test BenchmarkResult initialization"""
         result = ConcreteBenchmarkResult(self.test_file)
 
-        self.assertEqual(result._resource_file_path, self.test_file)
-        self.assertIsInstance(result._data, dict)
-        self.assertFalse(result._has_been_parsed)
+        self.assertEqual(result.resource_file_path, self.test_file)
 
-    def test_blocksize_property(self) -> None:
-        """Test blocksize property extraction"""
+    def test_subclass_parses_output_without_fio_global_options(self) -> None:
+        """The base class leaves the output layout to the subclass hooks"""
         result = ConcreteBenchmarkResult(self.test_file)
 
-        self.assertEqual(result.blocksize, "4096")
-
-    def test_operation_property_simple(self) -> None:
-        """Test operation property for simple operation"""
-        result = ConcreteBenchmarkResult(self.test_file)
-
-        self.assertEqual(result.operation, "read")
-
-    def test_operation_property_with_percentages(self) -> None:
-        """Test operation property with read/write percentages"""
-        # Modify test data to include rwmix
-        data_with_mix: dict[str, Any] = {
-            "global options": {
-                "bs": "4096",
-                "rw": "randrw",
-                "iodepth": "1",
-                "numjobs": "1",
-                "runtime": "60",
-                "rwmixread": "70",
-                "rwmixwrite": "30",
-            },
-            "jobs": self.test_data["jobs"],
-        }
-
-        test_file_mix = Path(self.temp_dir) / "test_mix.json"
-        with open(test_file_mix, "w") as f:
-            json.dump(data_with_mix, f)
-
-        # Need to create a concrete class that handles percentages
-        class TestBenchmarkWithMix(ConcreteBenchmarkResult):
-            def _get_global_options(self, fio_global_options: dict[str, str]) -> dict[str, str]:
-                options = {"test_option": "test_value"}
-                if fio_global_options.get("rwmixread"):
-                    options["percentage_reads"] = fio_global_options["rwmixread"]
-                    options["percentage_writes"] = fio_global_options["rwmixwrite"]
-                return options
-
-        result = TestBenchmarkWithMix(test_file_mix)
-
-        self.assertEqual(result.operation, "70_30_randrw")
+        self.assertEqual(result.blocksize, "4096", "blocksize should come from the subclass")
+        self.assertEqual(result.operation, "read", "operation should come from the subclass")
 
     def test_global_options_property(self) -> None:
         """Test global_options property"""
@@ -142,7 +99,7 @@ class TestBenchmarkResult(unittest.TestCase):
         result = ConcreteBenchmarkResult(self.test_file)
 
         self.assertIsInstance(result.io_details, dict)
-        self.assertEqual(result.io_details["test_io"], "test_value")
+        self.assertEqual(result.io_details["test_io"], "4.0")
 
     def test_number_of_jobs_property(self) -> None:
         """Test number_of_jobs property"""
@@ -155,14 +112,13 @@ class TestBenchmarkResult(unittest.TestCase):
         empty_file = Path(self.temp_dir) / "empty.json"
         empty_file.touch()
 
-        # Empty file should raise KeyError when trying to access 'global options'
         with self.assertRaises(ValueError):
             ConcreteBenchmarkResult(empty_file)
 
     def test_read_results_from_invalid_json(self) -> None:
         """Test reading from file with invalid JSON raises ValueError"""
         invalid_file = Path(self.temp_dir) / "invalid.json"
-        with open(invalid_file, "w") as f:
+        with open(invalid_file, "w", encoding="utf-8") as f:
             f.write("not valid json {")
 
         # Invalid JSON returns empty dict, which raises ValueError

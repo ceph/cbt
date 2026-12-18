@@ -137,8 +137,9 @@ class TestGenerateFullCommand(unittest.TestCase):
         self.assertEqual(
             "/usr/local/bin/elbencho --write --threads 1 --block 4k --iodepth 1 "
             "--s3endpoints http://rgw:7480 --s3key AK --s3secret SK "
-            "--s3region default "
-            "--resfile /tmp/run/elbencho/write_4096/threads-001/iodepth-001/result.csv "
+            "--s3region default --lat --lathisto "
+            "--resfile /tmp/run/elbencho/mode-write/blocksize-4096/numjobs-001/iodepth-000001/result.0.txt "
+            "--jsonfile /tmp/run/elbencho/mode-write/blocksize-4096/numjobs-001/iodepth-000001/json_output.0 "
             "s3://bkt/$(hostname -f)",
             cmd,
         )
@@ -175,8 +176,9 @@ class TestGenerateFullCommand(unittest.TestCase):
             "/opt/elbencho --write --threads 8 --block 128k --iodepth 16 "
             "--size 4g --files 100 --dirs 4 --timelimit 30 --deldirs --s3nompcheck "
             "--hosts c1,c2 --s3endpoints http://rgw:7480 --s3key AK --s3secret SK "
-            "--s3authtoken tok --s3region us-east-1 "
-            "--resfile /tmp/myrun/elbencho/write_131072/threads-008/iodepth-016/result.csv "
+            "--s3authtoken tok --s3region us-east-1 --lat --lathisto "
+            "--resfile /tmp/myrun/elbencho/mode-write/blocksize-131072/numjobs-008/iodepth-000016/result.0.txt "
+            "--jsonfile /tmp/myrun/elbencho/mode-write/blocksize-131072/numjobs-008/iodepth-000016/json_output.0 "
             "--mkdirs s3://bkt/$(hostname -f)",
             cmd,
         )
@@ -306,13 +308,14 @@ class TestTotalIodepthAndMultiBucket(unittest.TestCase):
 
     def test_total_iodepth_inserts_directory_segment(self) -> None:
         """
-        The total_iodepth segment sits between threads- and iodepth- in the result path.
+        The total_iodepth segment sits between numjobs- and iodepth- in the result path.
 
         That lets the post-processor recover the aggregate depth from the path.
         """
         cmd = _cmd({"s3_bucket": "bkt", "mode": "write", "total_iodepth": 16, "threads": 8, "iodepth": 4})
         self.assertIn(
-            "--resfile /tmp/run/elbencho/write_4096/threads-008/total_iodepth-16/iodepth-004/result.csv",
+            "--jsonfile /tmp/run/elbencho/mode-write/blocksize-4096/numjobs-008/total_iodepth-16/iodepth-000004/"
+            "json_output.0",
             cmd,
         )
 
@@ -369,8 +372,7 @@ class TestTotalIodepthAndMultiBucket(unittest.TestCase):
             }
         )
         self.assertTrue(cmd.endswith("s3://cbt/$(hostname -f)"), f"expected unsuffixed bucket in: {cmd}")
-        self.assertIn("/result.csv", cmd)
-        self.assertNotIn("result-0.csv", cmd)
+        self.assertIn("/json_output.0 ", cmd)
 
     def test_num_buckets_without_total_iodepth_is_ignored(self) -> None:
         """
@@ -397,11 +399,11 @@ class TestTotalIodepthAndMultiBucket(unittest.TestCase):
         )
         self.assertIn("--mkdirs s3://cbt-1/$(hostname -f)", cmd)
 
-    def test_multi_bucket_resfiles_are_target_specific(self) -> None:
+    def test_multi_bucket_result_files_are_target_specific(self) -> None:
         """
         Concurrent per-bucket processes in one run cell write distinct result files.
 
-        A shared result.csv would clobber all but one bucket.
+        A shared file would interleave all the buckets' results.
         """
         cmd0 = _cmd(
             {
@@ -423,11 +425,13 @@ class TestTotalIodepthAndMultiBucket(unittest.TestCase):
                 "iodepth": 4,
             }
         )
-        self.assertIn("/total_iodepth-16/iodepth-004/result-0.csv", cmd0)
-        self.assertIn("/total_iodepth-16/iodepth-004/result-1.csv", cmd1)
+        self.assertIn("/total_iodepth-16/iodepth-000004/result.0.txt", cmd0)
+        self.assertIn("/total_iodepth-16/iodepth-000004/json_output.0 ", cmd0)
+        self.assertIn("/total_iodepth-16/iodepth-000004/result.1.txt", cmd1)
+        self.assertIn("/total_iodepth-16/iodepth-000004/json_output.1 ", cmd1)
 
-    def test_single_bucket_resfile_is_plain_result_csv(self) -> None:
-        """Single-bucket runs keep the established result.csv name (no suffix)."""
+    def test_single_bucket_result_files_use_target_zero(self) -> None:
+        """Always suffixed, so the post-processor's json_output.<digits> match finds single-bucket runs too."""
         cmd = _cmd(
             {
                 "s3_bucket": "cbt",
@@ -438,8 +442,23 @@ class TestTotalIodepthAndMultiBucket(unittest.TestCase):
                 "iodepth": 16,
             }
         )
-        self.assertIn("/iodepth-016/result.csv", cmd)
-        self.assertNotIn("result-0.csv", cmd)
+        self.assertIn("/iodepth-000016/result.0.txt", cmd)
+        self.assertIn("/iodepth-000016/json_output.0 ", cmd)
+
+    def test_blocksize_in_path_is_bytes(self) -> None:
+        """A workload may sweep several blocksizes, so each gets its own directory."""
+        cmd = _cmd({"s3_bucket": "cbt", "mode": "write", "blocksize": "5m"})
+        self.assertIn(
+            "/elbencho/mode-write/blocksize-5242880/", cmd, f"expected a byte-valued blocksize segment in: {cmd}"
+        )
+
+
+class TestWorkloadOutputDirectory(unittest.TestCase):
+    """Test where a workload's results are written."""
+
+    def test_results_are_grouped_under_the_workload_name(self) -> None:
+        """Matches the fio workloads layout <run_dir><workload>/<benchmark>/... that post-processing expects."""
+        self.assertEqual("/tmp/run/write_small", ElbenchoCommand.workload_output_directory("/tmp/run/", "write_small"))
 
 
 if __name__ == "__main__":

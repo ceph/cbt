@@ -7,14 +7,30 @@ Unit tests for resource_result_factory module
 import json
 import tempfile
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import pytest
 
+from post_processing.run_results.resource_result import ResourceResult
 from post_processing.run_results.resource_result_factory import get_all_resources
 from post_processing.run_results.resources.collectl_resource import CollectlResource
 from post_processing.run_results.resources.fio_resource import FIOResource
 from post_processing.run_results.resources.top_resource import TopResource
+
+
+class EmbeddedResource(ResourceResult):
+    """A non-fio parser for resource data held in the benchmark output file"""
+
+    @property
+    def source(self) -> str:
+        return "embedded"
+
+    def _get_resource_output_file_from_file_path(self, file_path: Path) -> Path:
+        return file_path
+
+    def _parse(self, data: dict[str, Any]) -> None:
+        self._has_been_parsed = True
 
 
 class TestGetAllResourcesFIOOnly:
@@ -192,6 +208,17 @@ class TestGetAllResourcesMinimalScenarios:
             # Only FIO (collectl has no CPU files)
             assert len(resources) == 1
             assert resources[0].source == "fio"
+
+    def test_embedded_resource_parser_is_chosen_by_the_caller(self) -> None:
+        """A non-fio benchmark supplies its own parser for the resource data in its output file"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base_path = Path(tmpdir)
+            file_path = base_path / "json_output.0"
+            file_path.write_text("{}")
+
+            resources = get_all_resources(file_path, create_embedded_resource=EmbeddedResource)
+
+            assert [resource.source for resource in resources] == ["embedded"], "embedded parser should replace FIO"
 
 
 class TestGetAllResourcesErrorHandling:

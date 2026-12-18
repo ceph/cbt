@@ -13,9 +13,11 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from post_processing.post_processing_types import InternalFormattedOutputType
+from post_processing.post_processing_types import InternalFormattedOutputType, IoDetailsType, TimeSeriesFormatType
+from post_processing.run_results.benchmark_result import BenchmarkResult
 from post_processing.run_results.rbdfio import RBDFIO
 from post_processing.run_results.resource_result import ResourceResult
+from post_processing.run_results.run_result import RunResult
 
 GET_ALL_RESOURCES = "post_processing.run_results.run_result.get_all_resources"
 
@@ -481,3 +483,131 @@ class TestResourceAggregationIntegration:
         assert float(entry["cpu"]["top"]) == pytest.approx(7.50, rel=0.01)
         # Top memory is averaged across 3 volume passes, so it remains 0.70
         assert float(entry["memory"]["top"]) == pytest.approx(0.70, rel=0.01)
+
+
+class PhaseResult(BenchmarkResult):
+    """One phase of a multi-phase output file: {"cpu": str, "phases": [{"operation", "iops", ...}]}"""
+
+    def __init__(self, file_path: Path, phase_index: int) -> None:
+        self._phase_index = phase_index
+        super().__init__(file_path)
+
+    @property
+    def source(self) -> str:
+        return "phase"
+
+    @property
+    def blocksize(self) -> str:
+        return "4096"
+
+    @property
+    def operation(self) -> str:
+        return f"{self._data['phases'][self._phase_index]['operation']}"
+
+    def _parse_global_options(self) -> dict[str, str]:
+        self._number_of_jobs = "1"
+        return {"number_of_jobs": "1"}
+
+    def _parse_iodepth(self) -> str:
+        return "1"
+
+    def _parse_io_details(self) -> IoDetailsType:
+        phase: dict[str, str] = self._data["phases"][self._phase_index]
+        return {key: value for key, value in phase.items() if key != "operation"}
+
+    def get_timeseries_data(self) -> Optional[TimeSeriesFormatType]:
+        return None
+
+
+class PhaseResource(ResourceResult):
+    """Reads the file-level "cpu" value of a multi-phase output file"""
+
+    @property
+    def source(self) -> str:
+        return "phase"
+
+    def _get_resource_output_file_from_file_path(self, file_path: Path) -> Path:
+        return file_path
+
+    def _parse(self, data: dict[str, Any]) -> None:
+        self._cpu = f"{data['cpu']}"
+        self._memory = "0.00"
+        self._has_been_parsed = True
+
+
+class MultiPhaseRunResult(RunResult):
+    """Only the factory hooks are defined; discovery and summing come from RunResult"""
+
+    @property
+    def type(self) -> str:
+        return "multiphase"
+
+    def _create_benchmark_result(self, file_path: Path) -> BenchmarkResult:
+        return PhaseResult(file_path, 0)
+
+    def _create_benchmark_results(self, file_path: Path) -> list[BenchmarkResult]:
+        phase_count = len(json.loads(file_path.read_text())["phases"])
+        return [PhaseResult(file_path, index) for index in range(phase_count)]
+
+    def _create_resource_result(self, file_path: Path) -> ResourceResult:
+        return PhaseResource(file_path)
+
+
+def _phase(operation: str, iops: str) -> dict[str, str]:
+    """Build one phase of a multi-phase output file."""
+    return {
+        "operation": operation,
+        "iops": iops,
+        "io_bytes": "1000",
+        "bandwidth_bytes": "100",
+        "total_ios": "10",
+        "latency": "5000.0",
+        "std_deviation": "0.0",
+    }
+
+
+class TestFileWithSeveralBenchmarkResults:
+    """One output file can hold several operations, each with its own test configuration."""
+
+    def _write_volume(self, file_path: Path, cpu: str, iops_by_operation: dict[str, str]) -> None:
+        """Write one volume's output file holding a phase per operation."""
+        data = {"cpu": cpu, "phases": [_phase(operation, iops) for operation, iops in iops_by_operation.items()]}
+        file_path.write_text(json.dumps(data))
+
+    def test_each_operation_is_summed_across_files(self, results_dir: Path) -> None:
+        """Each phase becomes its own operation, summed across the volume files."""
+        self._write_volume(
+            results_dir / "json_output.0", cpu="10.0", iops_by_operation={"write": "100.0", "read": "300.0"}
+        )
+        self._write_volume(
+            results_dir / "json_output.1", cpu="30.0", iops_by_operation={"write": "200.0", "read": "400.0"}
+        )
+
+        data = MultiPhaseRunResult(results_dir, "json_output").get()
+
+        assert set(data) == {"write", "read"}, "each phase should become its own operation"
+        write_entry = data["write"]["1"]["4096"]["1"]
+        read_entry = data["read"]["1"]["4096"]["1"]
+        assert isinstance(write_entry, dict) and isinstance(read_entry, dict)
+        assert float(str(write_entry["iops"])) == pytest.approx(300.0), "write iops should sum across files"
+        assert float(str(read_entry["iops"])) == pytest.approx(700.0), "read iops should sum across files"
+        assert write_entry["total_ios"] == "20", "total_ios should sum across files"
+
+    def test_embedded_resource_comes_from_the_run_result_and_is_averaged_per_operation(self, results_dir: Path) -> None:
+        """The embedded resource parser is chosen by the run result and averaged per operation."""
+        self._write_volume(
+            results_dir / "json_output.0", cpu="10.0", iops_by_operation={"write": "100.0", "read": "300.0"}
+        )
+        self._write_volume(
+            results_dir / "json_output.1", cpu="30.0", iops_by_operation={"write": "200.0", "read": "400.0"}
+        )
+
+        data = MultiPhaseRunResult(results_dir, "json_output").get()
+
+        for operation in ("write", "read"):
+            entry = data[operation]["1"]["4096"]["1"]
+            assert isinstance(entry, dict)
+            cpu = entry["cpu"]
+            assert isinstance(cpu, dict)
+            assert set(cpu) == {"phase"}, f"{operation}: only the run result's embedded resource should be used"
+            assert float(cpu["phase"]) == pytest.approx(20.0), f"{operation}: shared cpu should be averaged"

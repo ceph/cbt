@@ -198,6 +198,28 @@ class TestElbenchoValidation(unittest.TestCase):
             self._make({"w": {"mode": "write", "s3_bucket": "b", "threads": [1, 4, "oops"]}})
         self.assertIn("threads value 'oops' is not an integer", str(ctx.exception))
 
+    def test_sweeping_an_option_missing_from_the_output_path_raises(self) -> None:
+        """Run cells that differ only in size would write the same result file."""
+        with self.assertRaises(ValueError) as ctx:
+            self._make({"w": {"mode": "write", "s3_bucket": "b", "size": ["1g", "2g"]}})
+        self.assertIn("workload 'w': 'size' cannot be a list", str(ctx.exception))
+
+    def test_global_sweep_of_an_option_missing_from_the_output_path_raises(self) -> None:
+        """A global list reaches every workload, so it is rejected the same way."""
+        cfg = dict(_MINIMAL_CONFIG, duration=[10, 20], workloads={"w": {"mode": "write", "s3_bucket": "b"}})
+        with self.assertRaises(ValueError) as ctx:
+            benchmarkfactory.get_object(  # type: ignore[no-untyped-call]
+                self.archive_dir, self.cluster, "elbencho", cfg
+            )
+        self.assertIn("workload 'w': 'duration' cannot be a list", str(ctx.exception))
+
+    def test_mode_sweep_with_a_shared_data_phase_raises(self) -> None:
+        """Both modes run a WRITE phase, which post-processing would add together as if concurrent."""
+        with self.assertRaises(ValueError) as ctx:
+            self._make({"w": {"mode": ["write", "readwrite"], "s3_bucket": "b"}})
+        self.assertIn("workload 'w'", str(ctx.exception))
+        self.assertIn("--write", str(ctx.exception))
+
     def test_non_dict_workloads_raises(self) -> None:
         """A workloads section that is a list rather than a dict is rejected."""
         cfg = dict(_MINIMAL_CONFIG, workloads=["not", "a", "dict"])
@@ -341,7 +363,7 @@ class TestRunLoop(unittest.TestCase):
         with (
             patch.object(AsyncSSHExecutor, "run_commands", return_value=[]) as run_commands,
             patch.object(AsyncSSHExecutor, "make_remote_dir") as make_remote_dir,
-            patch.object(AsyncSSHExecutor, "sync_files"),
+            patch.object(AsyncSSHExecutor, "sync_files_in_workloads_layout"),
             patch.object(Elbencho, "dropcaches"),
             patch.object(Ceph, "dump_config"),
             patch.object(Ceph, "set_osd_param"),
@@ -380,8 +402,27 @@ class TestRunLoop(unittest.TestCase):
         )
         mkdir_calls = [c.args[1] for c in make_remote_dir.call_args_list]
         self.assertTrue(
-            any("elbencho/write_4096/threads-016/iodepth-004" in d for d in mkdir_calls),
+            any("w/elbencho/mode-write/blocksize-4096/numjobs-016/iodepth-000004" in d for d in mkdir_calls),
             f"Expected path segment not found in: {mkdir_calls}",
+        )
+
+    def test_mode_sweep_writes_each_mode_to_its_own_directory(self) -> None:
+        """elbencho appends to its --jsonfile, so two modes sharing a directory would share a result file."""
+        run_commands, make_remote_dir = self._run({"w": {"s3_bucket": "bkt", "mode": ["write", "read"], "iodepth": 1}})
+
+        self.assertEqual(2, run_commands.call_count)
+        cell_directories = sorted(
+            directory.split("/w/", 1)[1]
+            for directory in (c.args[1] for c in make_remote_dir.call_args_list)
+            if "/w/" in directory
+        )
+        self.assertEqual(
+            [
+                "elbencho/mode-read/blocksize-4096/numjobs-001/iodepth-000001",
+                "elbencho/mode-write/blocksize-4096/numjobs-001/iodepth-000001",
+            ],
+            cell_directories,
+            "each mode must have its own run cell directory",
         )
 
     def test_stat_workload_skipped(self) -> None:
@@ -434,7 +475,7 @@ class TestRunLoop(unittest.TestCase):
 
         run_dirs = [c.args[1] for c in make_remote_dir.call_args_list]
         self.assertTrue(
-            any("elbencho/write_131072/threads-008/iodepth-016" in d for d in run_dirs),
+            any("w/elbencho/mode-write/blocksize-131072/numjobs-008/iodepth-000016" in d for d in run_dirs),
             f"byte-based run dir not found in: {run_dirs}",
         )
 
@@ -544,7 +585,7 @@ class TestElbenchoNoPdsh(unittest.TestCase):
             patch.object(AsyncSSHExecutor, "run_command", return_value=[]),
             patch.object(AsyncSSHExecutor, "run_commands", return_value=[]) as run_commands,
             patch.object(AsyncSSHExecutor, "make_remote_dir"),
-            patch.object(AsyncSSHExecutor, "sync_files"),
+            patch.object(AsyncSSHExecutor, "sync_files_in_workloads_layout"),
             patch.object(Ceph, "dump_config"),
             patch.object(Ceph, "set_osd_param"),
             patch("monitoring.monitoring_factory.MonitoringFactory.start"),
@@ -560,6 +601,25 @@ class TestElbenchoNoPdsh(unittest.TestCase):
         )
         common_pdsh.assert_not_called()
         workloads_pdsh.assert_not_called()
+
+    @patch.object(AsyncSSHExecutor, "sync_files_in_workloads_layout")
+    @patch.object(AsyncSSHExecutor, "run_commands", return_value=[])
+    @patch.object(AsyncSSHExecutor, "make_remote_dir")
+    def test_run_syncs_results_in_workloads_layout(self, _mkdir: Any, _run_commands: Any, sync: MagicMock) -> None:
+        """run() pulls the clients' run directory into the archive in the layout post-processing reads."""
+        self.archive_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.archive_dir)
+        b = self._make({"w": {"s3_bucket": "bkt", "mode": "write"}})
+        with (
+            patch.object(b, "dropcaches"),
+            patch.object(Ceph, "dump_config"),
+            patch.object(Ceph, "set_osd_param"),
+            patch("monitoring.monitoring_factory.MonitoringFactory.start"),
+            patch("monitoring.monitoring_factory.MonitoringFactory.stop"),
+        ):
+            b.run()
+        clients = settings.getnodes("clients")  # type: ignore[no-untyped-call]
+        sync.assert_called_once_with(clients, b.run_dir, b.archive_dir)
 
 
 # ---------------------------------------------------------------------------

@@ -5,6 +5,8 @@ Parallel SSH fan-out using stdlib asyncio and the system ssh binary.
 import asyncio
 import logging
 import os
+import shutil
+from pathlib import Path
 from typing import Optional, Union
 
 import settings
@@ -126,6 +128,10 @@ class AsyncSSHExecutor(RemoteExecutor):
         # a failing host here.
         self._collect_results(raw, continue_if_error=False, transport="scp")
 
+    def sync_files_in_workloads_layout(self, nodes: str, remote_dir: str, local_dir: str) -> None:
+        self.sync_files(nodes, remote_dir, local_dir)
+        _arrange_scp_copies_in_rpdcp_layout(local_dir, [_bare_host(node) for node in expanded_node_list(nodes)])
+
 
 # ---------------------------------------------------------------------------
 # Module-level helpers used by AsyncSSHExecutor
@@ -135,6 +141,26 @@ class AsyncSSHExecutor(RemoteExecutor):
 def _bare_host(h: str) -> str:
     """Strip any ``user@`` prefix, returning just the hostname."""
     return h.split("@", 1)[-1]
+
+
+def _arrange_scp_copies_in_rpdcp_layout(local_dir: str, hosts: list[str]) -> None:
+    """Turn the <local_dir>/<host>/<run dir>/<child> that _scp_pull_one leaves into <local_dir>/<child>.<host>."""
+    for host in hosts:
+        host_directory = Path(local_dir) / host
+        if not host_directory.is_dir():
+            raise FileNotFoundError(f"No synced results for host {host} in {host_directory}")
+
+        run_directories = list(host_directory.iterdir())
+        if len(run_directories) != 1:
+            raise ValueError(f"Expected one synced run directory for host {host}, found {run_directories}")
+
+        for child in sorted(run_directories[0].iterdir()):
+            destination = Path(local_dir) / f"{child.name}.{host}"
+            if destination.exists():
+                raise FileExistsError(f"Cannot move synced results to {destination}: it already exists")
+            shutil.move(str(child), str(destination))
+
+        shutil.rmtree(host_directory)
 
 
 async def _scp_pull_all(

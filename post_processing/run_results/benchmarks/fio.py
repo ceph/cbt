@@ -10,7 +10,6 @@ import pandas as pd
 
 from post_processing.common import (
     get_blocksize,
-    get_iodepth_from_path,
     sum_mean_values,
     sum_standard_deviation_values,
 )
@@ -22,7 +21,7 @@ from post_processing.post_processing_types import (
     JobsDataType,
     TimeSeriesFormatType,
 )
-from post_processing.run_results.benchmark_result import BenchmarkResult
+from post_processing.run_results.benchmark_result import BenchmarkResult, zero_io_details
 
 log: Logger = getLogger("cbt.formatter")
 
@@ -38,6 +37,29 @@ class FIO(BenchmarkResult):
     @property
     def source(self) -> str:
         return "fio"
+
+    @property
+    def blocksize(self) -> str:
+        return get_blocksize(f"{self._data['global options']['bs']}")
+
+    @property
+    def operation(self) -> str:
+        operation: str = f"{self._data['global options']['rw']}"
+        if self._global_options.get("percentage_reads", None):
+            operation = (
+                f"{self._global_options['percentage_reads']}_{self._global_options['percentage_writes']}_{operation}"
+            )
+
+        return operation
+
+    def _parse_global_options(self) -> dict[str, str]:
+        return self._get_global_options(self._data["global options"])
+
+    def _parse_iodepth(self) -> str:
+        return self._get_iodepth(f"{self._data['global options']['iodepth']}")
+
+    def _parse_io_details(self) -> IoDetailsType:
+        return self._get_io_details(self._data["jobs"])
 
     def _get_global_options(self, fio_global_options: dict[str, str]) -> dict[str, str]:
         """
@@ -207,14 +229,7 @@ class FIO(BenchmarkResult):
         # Validate we have data to process
         if total_ios == 0:
             log.warning("No IO operations found in %s", self._resource_file_path)
-            return {
-                "io_bytes": "0",
-                "bandwidth_bytes": "0",
-                "iops": "0.0",
-                "latency": "0.0",
-                "std_deviation": "0.0",
-                "total_ios": "0",
-            }
+            return zero_io_details()
 
         # Calculate weighted statistics
         combined_mean_latency = sum_mean_values(latencies, operations, total_ios)
@@ -231,21 +246,6 @@ class FIO(BenchmarkResult):
             "std_deviation": str(latency_standard_deviation),
             "total_ios": str(total_ios),
         }
-
-    def _get_iodepth(self, iodepth_value: str) -> str:
-        log.debug("Getting iodepth from %s and %s", iodepth_value, self._resource_file_path)
-        iodepth: int = int(iodepth_value)
-
-        # The log file path is of the format:
-        #  /tmp/cbt/00000000/LibrbdFio/randwrite_1048576/iodepth-001/numjobs-001/output.0
-        # or, for the new workloads:
-        #  <workload>/numjobs-001/total_iodepth-256/iodepth-000032/output.0
-        logfile_iodepth: int = int(get_iodepth_from_path(self._resource_file_path) or 0)
-
-        iodepth = max(iodepth, logfile_iodepth)
-
-        log.debug("iodepth value is %s", iodepth)
-        return str(iodepth)
 
     def _get_log_avg_msec(self) -> int:
         """

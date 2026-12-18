@@ -270,7 +270,7 @@ class TestTotalIodepthRunLoop(unittest.TestCase):
     @patch.object(AsyncSSHExecutor, "run_commands")
     def test_multi_bucket_result_files_are_distinct(self, mock_exec: Any, _mock_mkdir: Any) -> None:
         """Each concurrent per-bucket process must write its own result file;
-        a shared result.csv would let the parallel processes clobber each other."""
+        a shared file would interleave the parallel processes' results."""
         mock_exec.return_value = []
         b = self._make(
             {
@@ -288,6 +288,8 @@ class TestTotalIodepthRunLoop(unittest.TestCase):
         commands = [cmd for c in mock_exec.call_args_list for cmd in c.args[1]]
         resfiles = [cmd.split("--resfile ")[1].split(" ", 1)[0] for cmd in commands]
         self.assertEqual(2, len(set(resfiles)), f"per-bucket resfiles must be distinct: {resfiles}")
+        jsonfiles = [cmd.split("--jsonfile ")[1].split(" ", 1)[0] for cmd in commands]
+        self.assertEqual(2, len(set(jsonfiles)), f"per-bucket jsonfiles must be distinct: {jsonfiles}")
 
     @patch.object(AsyncSSHExecutor, "make_remote_dir")
     @patch.object(AsyncSSHExecutor, "run_commands")
@@ -309,7 +311,7 @@ class TestTotalIodepthRunLoop(unittest.TestCase):
         b._run_workloads()
         run_dirs = [c.args[1] for c in mock_mkdir.call_args_list]
         self.assertTrue(
-            any("total_iodepth-8/iodepth-004" in d for d in run_dirs),
+            any("total_iodepth-8/iodepth-000004" in d for d in run_dirs),
             f"total_iodepth segment missing from: {run_dirs}",
         )
 
@@ -402,7 +404,7 @@ class TestTotalIodepthRunLoop(unittest.TestCase):
         b._run_workloads()
         commands = [cmd for c in mock_exec.call_args_list for cmd in c.args[1]]
         resfile_dirs = {os.path.dirname(cmd.split("--resfile ")[1].split(" ", 1)[0]) for cmd in commands}
-        self.assertEqual(2, len(resfile_dirs), f"expected iodepth-004 and iodepth-003: {resfile_dirs}")
+        self.assertEqual(2, len(resfile_dirs), f"expected iodepth-000004 and iodepth-000003: {resfile_dirs}")
         created = {c.args[1] for c in mock_mkdir.call_args_list}
         self.assertTrue(resfile_dirs <= created, f"resfile dirs {resfile_dirs} not all created: {created}")
 
