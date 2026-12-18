@@ -550,7 +550,7 @@ class TestElbenchoNoPdsh(unittest.TestCase):
             patch("monitoring.monitoring_factory.MonitoringFactory.start"),
             patch("monitoring.monitoring_factory.MonitoringFactory.stop"),
             patch.object(common, "pdsh") as common_pdsh,
-            patch("workloads.workloads.pdsh") as workloads_pdsh,
+            patch("workloads.workloads.pdsh_checked") as workloads_pdsh,
         ):
             b.run()
 

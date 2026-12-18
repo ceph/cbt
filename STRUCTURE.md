@@ -17,7 +17,7 @@ cbt/
 ├── progress.py                     # progress bar / ETA tracking
 ├── pyproject.toml                  # project settings for unit tests and code quality tools
 ├── statistic.py                    # statistical helpers
-├── requirements.txt
+├── requirements.txt                # runtime deps for teuthology (pip); kept in sync with pyproject.toml by a test
 ├── setup.sh
 │
 ├── benchmark/                      # one module per benchmark tool
@@ -123,6 +123,7 @@ cbt/
 │   ├── test_async_ssh.py
 │   ├── test_monitoring_*.py
 │   ├── test_report_script_exit_codes.py  # exit status of tools/ report scripts
+│   ├── test_requirements_sync.py   # requirements.txt lists the same packages as pyproject.toml
 │   ├── test_regression_loader.py
 │   ├── test_regression_flags.py
 │   ├── test_regression_decisions.py

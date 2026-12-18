@@ -27,8 +27,10 @@ pip install -e ".[dev]"
 ```
 
 > `pyproject.toml` is the single source of truth for both runtime and dev dependencies.
-> `requirements.txt` exists as a legacy file but is superseded by `pyproject.toml` — do not add
-> new dependencies there.
+> `requirements.txt` is still used by teuthology and must list the same packages as the runtime
+> `dependencies` in `pyproject.toml`. Add a runtime dependency to **both** files;
+> `tests/test_requirements_sync.py` fails if they differ. Dev-only dependencies go in
+> `pyproject.toml` only.
 
 ### Running the tools
 
@@ -49,13 +51,28 @@ pylint --rcfile pyproject.toml <changed file>         # score ≥ 10.0; one invo
 pytest -c pyproject.toml tests/                       # full test suite
 ```
 
+**Legacy code is excluded from all of these checks.** The list of legacy files and directories is in
+the comment above the `[tool.ruff]` section of `pyproject.toml`, and it is excluded in each tool's own
+section. The commands above therefore pass silently (or report nothing) on a legacy file. To check one
+anyway, for example while modernising it:
+
+- ruff and black still check an excluded file that is passed explicitly on the command line.
+- pylint: `pylint --rcfile pyproject.toml --ignore-paths= <file>`
+- mypy: `mypy --config-file= --strict --python-version 3.9 <file>` (an explicit empty
+  `--config-file=` is needed, otherwise mypy loads `pyproject.toml` and its `ignore_errors` override
+  hides every error).
+
+Some files under `tools/` are checked and the rest are excluded; the allowlist is described in the
+same comment. ruff cannot allowlist, so its `extend-exclude` lists the *unchecked* `tools/` files.
+
 - **Black** — formatter, 120-char lines. Run in format mode before committing.
 - **Ruff** — linter (replaces flake8). Rule sets: `E/F/I/UP/N/B/PIE/RUF`. `E501` is suppressed
   (Black owns line length).
-- **MyPy** — strict mode. See the mypy override strata note in the Typing section below.
+- **MyPy** — strict mode. See the mypy override note in the Typing section below.
 - **Pylint** — score must be `≥ 10.0`. Run individually per changed file, not as a glob.
 - **Pytest** — `python3 -m pytest`, never bare `python`. Uses `testpaths = ["tests"]`,
-  verbose, `--exitfirst`.
+  verbose, no output capture (`--capture=no`), and a summary of non-passing tests (`-ra`).
+  It does not stop at the first failure.
 
 ---
 
@@ -75,9 +92,10 @@ pytest -c pyproject.toml tests/                       # full test suite
   check *must precede* the int check, because `bool` is a subclass of `int`.
   - In command classes, compare against string literals, never `bool(...)`: use
     `options.get("time_based", "false") == "true"` or `!= "false"`, not `bool(options.get(...))`.
-- **Do not add modules to the mypy override blocks in `pyproject.toml`.** Two legacy strata
-  exist: `ignore_errors = true` (fully untyped legacy modules such as `common`, `settings`,
-  `cluster.*`) and `disallow_untyped_calls/defs = false` (the fio family, partially typed).
+- **Do not add new or modernised modules to the mypy override block in `pyproject.toml`.** It has a
+  single `ignore_errors = true` override for the untyped legacy modules (`common`, `settings`,
+  `benchmark.*`, `cluster.*`, ...). That list may only shrink: when you modernise a legacy module,
+  remove it from the override (and from the other tools' exclusions, see Running the tools).
   New code must pass strict mypy without overrides. If you hit a mypy error, fix the typing —
   don't suppress it.
 
@@ -146,7 +164,8 @@ pytest -c pyproject.toml tests/                       # full test suite
 - Subject line: `component: Sentence-case summary`. The body explains *why*, not what.
 - `Signed-off-by:` ([DCO](https://developercertificate.org/)) on every commit (`git commit -s`),
   plus the `Assisted-by: LLM` trailer added manually to the commit body.
-- **New dependencies only if added to `pyproject.toml`** (both `dependencies` for runtime, `[dependency-groups] dev` for dev-only).
+- **New dependencies only if added to `pyproject.toml`**: `dependencies` for runtime (and also to
+  `requirements.txt`, which a test keeps in sync) and `[project.optional-dependencies] dev` for dev-only.
 - **User-visible changes ship with docs** — a concrete, point-to-point example (test-plan YAML
   plus expected output snapshot, not just prose). Internal refactors, test-only changes, and
   private API changes are exempt.

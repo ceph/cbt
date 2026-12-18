@@ -3,8 +3,9 @@ name = "cbt"
 description = "Ceph Benchmark Tool"
 version = "1.0"
 requires-python = ">=3.9"
-readme = "README.md"
-license = { file = "COPYING-LGPL2.1" }
+readme = { file = "README.md", content-type = "text/markdown" }
+license = "LGPL-2.1-or-later"
+license-files = ["COPYING*"]
 dependencies = [
     "lxml>=5.4",
     "matplotlib>=3.9",
@@ -12,8 +13,13 @@ dependencies = [
     "pandas>=2.0",
     "pyyaml>=6.0",
     "tqdm>=4.67",
-    "typing_extensions>=4.0",
+    "typing_extensions>=4.4",  # typing_extensions.override was added in 4.4
 ]
+
+[project.urls]
+Homepage = "https://github.com/ceph/cbt"
+Repository = "https://github.com/ceph/cbt"
+Issues = "https://github.com/ceph/cbt/issues"
 
 # Development dependencies for pip
 [project.optional-dependencies]
@@ -27,9 +33,13 @@ dev = [
     "types-PyYAML>=6",
     "types-tqdm>=4.67",
     "pylint>=3.3",
+    "tomli>=2.0; python_version < '3.11'",
 ]
 
-# required to stop pip attemting to install the entire CBT code as well
+# CBT is run from a git clone and is never built or published as a package. There is
+# deliberately no [build-system]. These empty settings exist only so that
+# `pip install -e ".[dev]"` installs the dependencies without trying to package the
+# source tree (setuptools auto-discovery would otherwise fail on the many top-level dirs).
 [tool.setuptools]
 packages = []
 py-modules = []
@@ -37,52 +47,102 @@ py-modules = []
 [tool.uv]
 package = false
 
+# Legacy code excluded from ALL the checks below (ruff, black, pylint and mypy):
+#   benchmark/, client_endpoints/, cluster/
+#   parsing/
+#   common.py, settings.py, client_endpoints_factory.py, benchmarkfactory.py, compare.py,
+#   plot_results.py, statistic.py
+#   tools/ (standalone offline scripts), except the allowlisted files: check_regression.py and
+#   the generate_*performance_report.py scripts. Add a file to the allowlist in each tool
+#   section below once it meets the standards.
+# They do not meet the project's standards yet. Remove each entry from every tool section
+# below as the code is modernised, so that the checks then run on it.
+#
+# ruff and black still check an excluded file that is passed explicitly on the command line.
+# pylint and mypy do not, use:
+#   pylint --rcfile pyproject.toml --ignore-paths= <file>
+#   mypy --config-file= --strict --python-version 3.9 <file>
+# (--config-file= is needed because mypy would otherwise load this file, whose ignore_errors
+# override hides every error in the legacy modules)
+
 # ============================================================
 # Ruff
 # ============================================================
 [tool.ruff]
 line-length = 120
 target-version = "py39"
-extend-exclude = [".venv", ".uv", ".mypy_cache", ".ruff_cache"]
+# The repo's top-level modules (common, settings, ...) are first-party, for import sorting
+src = ["."]
+extend-exclude = [
+    ".venv",
+    ".uv",
+    ".mypy_cache",
+    ".ruff_cache",
+    # The "./" prefix anchors each entry to the repo root. A bare name such as "common.py" would
+    # also match post_processing/common.py, or any other file or directory of that name.
+    "./benchmark",
+    "./client_endpoints",
+    "./cluster",
+    # ruff cannot whitelist files in an excluded directory, so list every tools/ file that is NOT checked.
+    # The checked files are: check_regression.py and the generate_*performance_report.py scripts.
+    "./tools/crimson",
+    "./tools/fio_objectstore_tools",
+    "./tools/fio-parse-jsons",
+    "./tools/fio_visualize_data",
+    "./tools/ceph_rocksdb_log_parser.py",
+    "./tools/compare_sysctl.py",
+    "./tools/config_class.py",
+    "./tools/config_wizard.py",
+    "./tools/diskstat_diff.py",
+    "./tools/fio-parse-json.py",
+    "./tools/fio_common_output_wrapper.py",
+    "./tools/gen_json_xtractor.py",
+    "./tools/gnuplot_plate.py",
+    "./tools/is-regression.py",
+    "./tools/makecephconf.py",
+    "./tools/parse-top.py",
+    "./tools/radosbenchparser.py",
+    "./tools/readpgdump.py",
+    "./tools/report_gen.py",
+    "./tools/serialise_benchmark.py",
+    "./tools/test_bm_template.py",
+    "./tools/test_run_spec.py",
+    "./parsing",
+    "./common.py",
+    "./settings.py",
+    "./client_endpoints_factory.py",
+    "./benchmarkfactory.py",
+    "./compare.py",
+    "./plot_results.py",
+    "./statistic.py",
+]
 
 [tool.ruff.lint]
 #https://docs.astral.sh/ruff/rules/
 # Rule sets to enable:
 # E/F: pycodestyle/pyflakes; I: import sorting; UP: pyupgrade; N: pep8-naming;
 # B: bugbear; PIE: pie; RUF: ruff-specific rules.
+# Candidates to enable once the existing violations are fixed: SIM, C4, RET, PTH, A, T20, S.
 select = ["E", "F", "I", "UP", "N", "B", "PIE", "RUF"]
 ignore = [
   "E501",  # We let formatter handle line length instead of flagging it as a lint error
 ]
 
-[tool.ruff.format]
-quote-style = "double"
-indent-style = "space"
-skip-magic-trailing-comma = false
-
 # ============================================================
-# MyPy 
+# MyPy
 # ============================================================
 [tool.mypy]
 python_version = "3.9"
-warn_unused_configs = true
-disallow_any_generics = true
-disallow_subclassing_any = true
-disallow_untyped_calls = true
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-check_untyped_defs = true
-disallow_untyped_decorators = true
-no_implicit_optional = true
-warn_redundant_casts = true
-warn_unused_ignores = true
-warn_return_any = true
-no_implicit_reexport = true
-strict_equality = true
+# strict enables: warn_unused_configs, disallow_any_generics, disallow_subclassing_any,
+# disallow_untyped_calls/defs/decorators, disallow_incomplete_defs, check_untyped_defs,
+# warn_redundant_casts, warn_unused_ignores, warn_return_any, no_implicit_reexport,
+# strict_equality and extra_checks (plus any flags added to --strict in future mypy releases)
+strict = true
 show_column_numbers = true
 show_error_codes = true
 namespace_packages = true
 explicit_package_bases = true
+exclude = ['^\.venv/', '^ceph\.venv/', '^tools/(?!(check_regression|generate_performance_report|generate_comparison_performance_report|generate_timeseries_performance_report)\.py$).+']
 
 [[tool.mypy.overrides]]
 module = [
@@ -90,49 +150,56 @@ module = [
     "settings",
     "client_endpoints_factory",
     "benchmarkfactory",
-    "benchmark.benchmark",
-    "benchmark.radosbench",
-    "benchmark.hsbench",
-    "benchmark.nullbench",
-    "benchmark.cosbench",
-    "benchmark.cephtestrados",
+    "compare",
+    "plot_results",
+    "statistic",
+    "parsing.*",
+    "benchmark.*",
+    "client_endpoints.*",
     "cluster.*",
 ]
 ignore_errors = true
-
-[[tool.mypy.overrides]]
-module = [
-    "benchmark.base_fio",
-    "benchmark.fio",
-    "benchmark.librbdfio",
-    "benchmark.rbdfio",
-    "benchmark.kvmrbdfio",
-    "benchmark.rawfio",
-    "tests.test_fio_initialization",
-]
-disallow_untyped_calls = false
-disallow_untyped_defs = false
 
 # ============================================================
 # Pytest
 # ============================================================
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--verbose --durations=5 --capture=no --exitfirst"
+# The repo's modules are top-level and the project is not installed, so make them importable
+pythonpath = ["."]
+addopts = "--verbose --durations=5 --capture=no -ra"
 
 # ============================================================
 # Pylint
 # ============================================================
 
 [tool.pylint.main]
+py-version = "3.9"
+# The repo's modules are top-level and the project is not installed, so make them importable
+source-roots = ["."]
 fail-under = 10.0
 jobs = 0
-ignore = ["ceph.venv"]
+# NB: pylint does not honour a backslash escape in these regexes, so use [.] for a literal dot.
+ignore-paths = [
+    "^[.]venv/.*$",
+    "^ceph[.]venv/.*$",
+    "^benchmark/.*$",
+    "^client_endpoints/.*$",
+    "^cluster/.*$",
+    "^tools/(?!(check_regression|generate_performance_report|generate_comparison_performance_report|generate_timeseries_performance_report)[.]py$).*$",
+    "^parsing/.*$",
+    "^common[.]py$",
+    "^settings[.]py$",
+    "^client_endpoints_factory[.]py$",
+    "^benchmarkfactory[.]py$",
+    "^compare[.]py$",
+    "^plot_results[.]py$",
+    "^statistic[.]py$",
+]
 
 [tool.pylint.format]
 ignore-long-lines = "^\\s*(# )?<?https?://\\S+>?$"
 max-line-length = 120
-max-parents=10
 
 # ============================================================
 # Black
@@ -140,3 +207,10 @@ max-parents=10
 
 [tool.black]
 line-length = 120
+extend-exclude = '''
+(
+    ^/(\.venv|ceph\.venv|benchmark|client_endpoints|cluster|parsing)/
+  | ^/tools/(?!(check_regression|generate_performance_report|generate_comparison_performance_report|generate_timeseries_performance_report)\.py$).+
+  | ^/(common|settings|client_endpoints_factory|benchmarkfactory|compare|plot_results|statistic)\.py$
+)
+'''
